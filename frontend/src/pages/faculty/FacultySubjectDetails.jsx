@@ -14,6 +14,7 @@ import {
   UserPlus,
   Search,
   UserCheck,
+  MessageCircleQuestion,
 } from "lucide-react";
 
 import { useEffect, useMemo, useState } from "react";
@@ -180,6 +181,8 @@ export default function FacultySubjectDetails() {
         ? `${(l.file_size / (1024 * 1024)).toFixed(1)} MB`
         : "45 mins",
       lecturer: "Faculty",
+      doubtCount: l.doubt_count ?? 0,
+      pendingDoubtCount: l.pending_doubt_count ?? 0,
     }));
   }, [realLectures]);
 
@@ -903,6 +906,26 @@ export default function FacultySubjectDetails() {
                           <Clock size={13} />
 
                           {lecture.duration}
+                        </span>
+                      )}
+
+                      {lecture.doubtCount !== undefined && lecture.doubtCount !== null && (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            padding: "2px 8px",
+                            borderRadius: 6,
+                            background: lecture.pendingDoubtCount > 0 ? "#fef3c7" : "#f1f5f9",
+                            color: lecture.pendingDoubtCount > 0 ? "#92400e" : "#475569",
+                          }}
+                        >
+                          <MessageCircleQuestion size={13} />
+                          {lecture.doubtCount} {lecture.doubtCount === 1 ? "doubt" : "doubts"}
+                          {lecture.pendingDoubtCount > 0 && ` · ${lecture.pendingDoubtCount} pending`}
                         </span>
                       )}
                     </div>

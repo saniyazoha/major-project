@@ -1,9 +1,11 @@
+from sqlalchemy import func, case
 from sqlalchemy.orm import Session
 from typing import List, Tuple
 from app.models.lecture import Lecture
 from app.models.batch import Batch
 from app.models.subject import Subject
 from app.models.enrollment import Enrollment
+from app.models.doubt import Doubt
 
 
 def create_lecture(
@@ -50,7 +52,29 @@ def get_lectures_for_user(
         query = db.query(Lecture).filter(Lecture.faculty_id == user_id)
         if batch_id is not None:
             query = query.filter(Lecture.batch_id == batch_id)
-        return query.order_by(Lecture.created_at.desc()).all()
+        lectures = query.order_by(Lecture.created_at.desc()).all()
+
+        if lectures:
+            lecture_ids = [l.id for l in lectures]
+            doubt_counts = (
+                db.query(
+                    Doubt.lecture_id,
+                    func.count(Doubt.id).label("total_doubts"),
+                    func.coalesce(func.sum(case((Doubt.status == "pending", 1), else_=0)), 0).label("pending_doubts"),
+                )
+                .filter(Doubt.lecture_id.in_(lecture_ids))
+                .group_by(Doubt.lecture_id)
+                .all()
+            )
+            count_map = {
+                row[0]: (row[1] or 0, row[2] or 0) for row in doubt_counts
+            }
+            for l in lectures:
+                total, pending = count_map.get(l.id, (0, 0))
+                l.doubt_count = total
+                l.pending_doubt_count = pending
+
+        return lectures
     elif role == "student":
         # Students must only see lectures where enrolled in the batch AND status is "broadcast"
         query = (
@@ -78,6 +102,22 @@ def get_lecture_by_id(
     if role == "faculty":
         if lecture.faculty_id != user_id:
             return None, "ACCESS_DENIED"
+
+        doubt_counts = (
+            db.query(
+                func.count(Doubt.id),
+                func.coalesce(func.sum(case((Doubt.status == "pending", 1), else_=0)), 0),
+            )
+            .filter(Doubt.lecture_id == lecture_id)
+            .first()
+        )
+        if doubt_counts:
+            lecture.doubt_count = doubt_counts[0] or 0
+            lecture.pending_doubt_count = doubt_counts[1] or 0
+        else:
+            lecture.doubt_count = 0
+            lecture.pending_doubt_count = 0
+
         return lecture, None
     elif role == "student":
         # Enrolled student must be denied access if status is not "broadcast"

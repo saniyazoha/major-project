@@ -1,3 +1,4 @@
+from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 
@@ -14,5 +15,7 @@ class LectureResponse(BaseModel):
     storage_path: str
     status: str
     created_at: datetime
+    doubt_count: Optional[int] = None
+    pending_doubt_count: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)

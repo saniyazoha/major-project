@@ -1,4 +1,4 @@
-import { CalendarDays, Clock3, Plus, SlidersHorizontal, Loader2, AlertCircle } from "lucide-react";
+import { CalendarDays, Clock3, Plus, SlidersHorizontal, Loader2, AlertCircle, MessageCircleQuestion } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient } from "../../api/client";
@@ -56,6 +56,8 @@ function FacultyDashboard() {
               duration: formattedSize,
               status: displayStatus,
               rawStatus,
+              doubtCount: lecture.doubt_count ?? 0,
+              pendingDoubtCount: lecture.pending_doubt_count ?? 0,
             };
           });
 
@@ -419,6 +421,26 @@ function FacultyDashboard() {
                       >
                         {lecture.batch}
                       </span>
+
+                      {lecture.doubtCount !== undefined && lecture.doubtCount !== null && (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            padding: "4px 10px",
+                            borderRadius: 999,
+                            background: lecture.pendingDoubtCount > 0 ? "#fef3c7" : "#f0f2f5",
+                            color: lecture.pendingDoubtCount > 0 ? "#92400e" : "#596a80",
+                            fontSize: 13,
+                            fontWeight: 600,
+                          }}
+                        >
+                          <MessageCircleQuestion size={13} />
+                          {lecture.doubtCount} {lecture.doubtCount === 1 ? "doubt" : "doubts"}
+                          {lecture.pendingDoubtCount > 0 && ` · ${lecture.pendingDoubtCount} pending`}
+                        </span>
+                      )}
                     </div>
                   </div>
 

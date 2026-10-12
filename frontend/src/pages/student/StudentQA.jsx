@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, CheckCircle2 } from "lucide-react";
 
 import { apiClient } from "../../api/client";
 
@@ -76,6 +76,7 @@ export default function StudentQA() {
         type: "user",
         text: doubt.question,
         referenced: false,
+        doubtStatus: doubt.status,
       });
 
       if (doubt.answer) {
@@ -84,6 +85,7 @@ export default function StudentQA() {
           type: "ai",
           text: doubt.answer,
           referenced: true,
+          doubtStatus: doubt.status,
           answeredBy: doubt.answered_by ? `Faculty #${doubt.answered_by}` : "Faculty",
           answeredAt: doubt.answered_at
             ? new Date(doubt.answered_at).toLocaleDateString("en-US", {
@@ -99,6 +101,7 @@ export default function StudentQA() {
           type: "ai",
           text: "Your doubt has been sent to the faculty for this lecture.",
           referenced: false,
+          doubtStatus: doubt.status,
         });
       }
     });
@@ -479,6 +482,26 @@ export default function StudentQA() {
                       border: message.isError ? "1px solid #fecaca" : "none",
                     }}
                   >
+                    {message.type === "ai" && message.doubtStatus === "answered" && (
+                      <div
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          marginBottom: 8,
+                          padding: "3px 8px",
+                          borderRadius: 6,
+                          background: "#ecfdf5",
+                          color: "#065f46",
+                          fontSize: 12,
+                          fontWeight: 600,
+                        }}
+                      >
+                        <CheckCircle2 size={13} />
+                        Your doubt has been answered
+                      </div>
+                    )}
+
                     <p style={{ margin: 0 }}>{message.text}</p>
 
                     {message.type === "ai" && message.referenced && (
