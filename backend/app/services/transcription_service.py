@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 from typing import Dict, Any, Union, BinaryIO
 from groq import Groq
 from app.core.config import settings
