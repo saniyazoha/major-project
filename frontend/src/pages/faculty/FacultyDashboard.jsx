@@ -2,26 +2,51 @@ import { CalendarDays, Clock3, Plus, SlidersHorizontal, Loader2, AlertCircle, Me
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient } from "../../api/client";
+import { useAuthContext } from "../../context/AuthContext";
+import { formatDisplayName } from "../../utils/helpers";
+import {
+  getFacultySeenDoubtIds,
+  markFacultyDoubtsAsSeen,
+  isFacultyDoubtUnread,
+} from "../../utils/facultyDoubtNotifications";
 
 function FacultyDashboard() {
   const navigate = useNavigate();
+  const { user } = useAuthContext();
+
+  const rawName = user?.name || user?.username || "Professor";
+  const facultyDisplayName = formatDisplayName(rawName, "Professor");
 
   const [recentUploads, setRecentUploads] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [totalCount, setTotalCount] = useState(0);
   const [broadcastCount, setBroadcastCount] = useState(0);
+  const [dashboardMetrics, setDashboardMetrics] = useState(null);
+  const [isMetricsLoading, setIsMetricsLoading] = useState(true);
+  const facultyId = user?.id || user?.username || "default";
+  const [facultyDoubts, setFacultyDoubts] = useState([]);
+  const [seenDoubtIds, setSeenDoubtIds] = useState(() => getFacultySeenDoubtIds(facultyId));
 
   useEffect(() => {
     let isMounted = true;
 
-    async function fetchLectures() {
+    async function loadDashboardData() {
       try {
         setIsLoading(true);
         setError("");
-        const data = await apiClient.get("/lectures");
+        setIsMetricsLoading(true);
 
-        if (isMounted && Array.isArray(data)) {
+        const [lecturesRes, metricsRes, doubtsRes] = await Promise.allSettled([
+          apiClient.get("/lectures"),
+          apiClient.get("/faculty/dashboard-metrics"),
+          apiClient.get("/faculty/doubts"),
+        ]);
+
+        if (!isMounted) return;
+
+        if (lecturesRes.status === "fulfilled" && Array.isArray(lecturesRes.value)) {
+          const data = lecturesRes.value;
           setTotalCount(data.length);
           setBroadcastCount(data.filter((l) => l.status === "broadcast").length);
 
@@ -62,45 +87,72 @@ function FacultyDashboard() {
           });
 
           setRecentUploads(mapped);
+        } else if (lecturesRes.status === "rejected") {
+          setError(lecturesRes.reason?.message || "Failed to load recent lectures.");
+        }
+
+        if (metricsRes.status === "fulfilled" && metricsRes.value) {
+          setDashboardMetrics(metricsRes.value);
+        } else {
+          setDashboardMetrics(null);
+        }
+
+        if (doubtsRes.status === "fulfilled" && Array.isArray(doubtsRes.value)) {
+          setFacultyDoubts(doubtsRes.value);
+        } else {
+          setFacultyDoubts([]);
         }
       } catch (err) {
         if (isMounted) {
-          setError(err?.message || "Failed to load recent lectures.");
+          setError(err?.message || "Failed to load dashboard data.");
         }
       } finally {
         if (isMounted) {
           setIsLoading(false);
+          setIsMetricsLoading(false);
         }
       }
     }
 
-    fetchLectures();
+    loadDashboardData();
 
     return () => {
       isMounted = false;
     };
   }, []);
 
+  const avgQuizScoreDisplay = isMetricsLoading
+    ? "..."
+    : dashboardMetrics?.average_quiz_score != null
+    ? `${Math.round(dashboardMetrics.average_quiz_score)}%`
+    : "—";
+
+  const avgSpeakingRateDisplay = isMetricsLoading
+    ? "..."
+    : dashboardMetrics?.average_speaking_rate != null
+    ? `${Math.round(dashboardMetrics.average_speaking_rate)} WPM`
+    : "—";
+
   const dashboardStats = [
     {
       id: 1,
       label: "LECTURES UPLOADED",
-      value: String(totalCount),
+      value: String(dashboardMetrics?.total_lectures ?? totalCount),
     },
     {
       id: 2,
       label: "BROADCAST THIS TERM",
-      value: String(broadcastCount),
+      value: String(dashboardMetrics?.broadcast_lectures ?? broadcastCount),
     },
     {
       id: 3,
       label: "AVG. QUIZ SCORE",
-      value: "78%",
+      value: avgQuizScoreDisplay,
     },
     {
       id: 4,
       label: "AVG. SPEAKING RATE",
-      value: "145 WPM",
+      value: avgSpeakingRateDisplay,
     },
   ];
 
@@ -141,6 +193,11 @@ function FacultyDashboard() {
     navigate(`/faculty/lectures/${lecture.id}`);
   };
 
+  const unreadDoubts = facultyDoubts.filter((d) =>
+    isFacultyDoubtUnread(d, facultyId, seenDoubtIds),
+  );
+  const unreadDoubtsCount = unreadDoubts.length;
+
   return (
     <div
       className="page"
@@ -163,15 +220,27 @@ function FacultyDashboard() {
           }}
         >
           <div>
-            <h1
+            <p
               style={{
                 margin: 0,
+                color: "#68778d",
+                fontSize: 12,
+                fontWeight: 700,
+                textTransform: "uppercase",
+                letterSpacing: "0.08em",
+              }}
+            >
+              FACULTY PORTAL
+            </p>
+            <h1
+              style={{
+                margin: "4px 0 0",
                 fontSize: 34,
                 lineHeight: 1.15,
                 letterSpacing: "-0.8px",
               }}
             >
-              Faculty Dashboard
+              Welcome back, {facultyDisplayName}
             </h1>
 
             <p
@@ -207,6 +276,101 @@ function FacultyDashboard() {
           </button>
         </div>
       </section>
+
+      {/* =====================================================
+          STUDENT DOUBTS ALERT BANNER
+      ===================================================== */}
+      {unreadDoubtsCount > 0 && (
+        <section
+          className="card"
+          style={{
+            marginTop: 24,
+            padding: "16px 20px",
+            background: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: 12,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 16,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 8,
+                background: "#fef3c7",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#b45309",
+                flexShrink: 0,
+              }}
+            >
+              <MessageCircleQuestion size={20} />
+            </div>
+            <div>
+              <strong style={{ color: "#92400e", fontSize: 15, display: "block" }}>
+                {unreadDoubtsCount} student doubt{unreadDoubtsCount > 1 ? "s" : ""} awaiting review
+              </strong>
+              <span style={{ fontSize: 13, color: "#b45309" }}>
+                Students have submitted questions on your broadcast lectures.
+              </span>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => {
+                const targetLecId = unreadDoubts[0]?.lecture_id;
+                if (targetLecId) {
+                  navigate(`/faculty/lectures/${targetLecId}/doubts`);
+                }
+              }}
+              style={{
+                padding: "8px 16px",
+                background: "#d97706",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: 6,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: "pointer",
+                boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
+              }}
+            >
+              Review Doubts
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const ids = unreadDoubts.map((d) => d.id);
+                markFacultyDoubtsAsSeen(ids, facultyId);
+                setSeenDoubtIds((prev) => {
+                  const next = new Set(prev);
+                  ids.forEach((id) => next.add(Number(id)));
+                  return next;
+                });
+              }}
+              style={{
+                padding: "8px 14px",
+                background: "transparent",
+                color: "#92400e",
+                border: "1px solid #fcd34d",
+                borderRadius: 6,
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* =====================================================
           STATISTICS

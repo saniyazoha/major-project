@@ -1,4 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional
 
 
 class SubjectCreate(BaseModel):
@@ -9,6 +10,7 @@ class SubjectResponse(BaseModel):
     id: int
     name: str
     faculty_id: int
+    lecture_count: Optional[int] = 0
 
     model_config = ConfigDict(from_attributes=True)
 

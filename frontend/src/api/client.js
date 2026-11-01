@@ -6,6 +6,14 @@
 
 export const TOKEN_KEY = "access_token";
 
+export const AUTH_KEYS = [
+  TOKEN_KEY,
+  "lectAIUser",
+  "isAuthenticated",
+  "role",
+  "username",
+];
+
 /**
  * Get configured API base URL from Vite environment.
  * Throws a clear error if VITE_API_BASE_URL is not set.
@@ -32,11 +40,16 @@ function getStoredToken() {
 }
 
 /**
- * Clear stored JWT access token owned by the API client.
+ * Clear stored JWT access token and all authentication-related keys.
  */
 export function clearAuthToken() {
   try {
-    localStorage.removeItem(TOKEN_KEY);
+    for (const key of AUTH_KEYS) {
+      localStorage.removeItem(key);
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("lectai:auth_cleared"));
+    }
   } catch (e) {
     // ignore storage access issues
   }

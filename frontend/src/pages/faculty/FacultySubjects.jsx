@@ -18,20 +18,15 @@ function FacultySubjects() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const [pageSuccessMsg, setPageSuccessMsg] = useState(null);
 
   const fetchSubjectsData = async () => {
     try {
       setIsLoading(true);
-      const [fetchedSubjects, fetchedLectures] = await Promise.all([
-        apiClient.get("/subjects").catch(() => []),
-        apiClient.get("/lectures").catch(() => []),
-      ]);
+      const fetchedSubjects = await apiClient.get("/subjects").catch(() => []);
 
       if (Array.isArray(fetchedSubjects)) {
         setRealSubjects(fetchedSubjects);
-      }
-      if (Array.isArray(fetchedLectures)) {
-        setRealLectures(fetchedLectures);
       }
       setIsLoaded(true);
     } catch (err) {
@@ -50,9 +45,7 @@ function FacultySubjects() {
     if (!isLoaded) return [];
 
     return realSubjects.map((subject) => {
-      const count = realLectures.filter(
-        (l) => String(l.subject_id) === String(subject.id)
-      ).length;
+      const count = subject.lecture_count ?? 0;
 
       return {
         id: subject.id,
@@ -62,7 +55,7 @@ function FacultySubjects() {
         lectureCount: count,
       };
     });
-  }, [isLoaded, realSubjects, realLectures]);
+  }, [isLoaded, realSubjects]);
 
   const openSubject = (subjectId) => {
     navigate(`/faculty/subjects/${subjectId}`);
@@ -85,15 +78,12 @@ function FacultySubjects() {
         name: trimmedName,
       });
 
-      setSuccessMsg(`Subject "${res?.name || trimmedName}" created successfully!`);
+      setPageSuccessMsg(`Subject "${res?.name || trimmedName}" created successfully!`);
       setNewSubjectName("");
+      setIsModalOpen(false);
+      setSuccessMsg(null);
 
       await fetchSubjectsData();
-
-      setTimeout(() => {
-        setIsModalOpen(false);
-        setSuccessMsg(null);
-      }, 1000);
     } catch (err) {
       console.error("Failed to create subject:", err);
       setFormError(err?.message || "Failed to create subject. Please try again.");
@@ -137,6 +127,44 @@ function FacultySubjects() {
             Select a subject to view all lectures available under it.
           </p>
         </div>
+
+        {pageSuccessMsg && (
+          <div
+            style={{
+              width: "100%",
+              marginTop: 14,
+              padding: "10px 14px",
+              borderRadius: 8,
+              background: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              color: "#166534",
+              fontSize: 13,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+              <span>{pageSuccessMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPageSuccessMsg(null)}
+              style={{
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                color: "#166534",
+                padding: 0,
+                display: "inline-flex",
+              }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         <button
           type="button"

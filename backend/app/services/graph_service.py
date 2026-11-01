@@ -65,19 +65,12 @@ def get_subject_knowledge_graph(
         .all()
     )
 
-    # Retrieve glossary terms (Faculty: subject-level SubjectGlossary; Student: broadcast-lecture Glossary)
-    if role == "faculty":
-        db_glossary = (
-            db.query(SubjectGlossary.term)
-            .filter(SubjectGlossary.subject_id == subject_id)
-            .all()
-        )
-    else:
-        db_glossary = (
-            db.query(Glossary.term)
-            .filter(Glossary.lecture_id.in_(allowed_lecture_ids))
-            .all()
-        )
+    # Retrieve glossary terms associated with allowed lectures (Faculty: all subject lectures; Student: broadcast only)
+    db_glossary = (
+        db.query(Glossary.term)
+        .filter(Glossary.lecture_id.in_(allowed_lecture_ids))
+        .all()
+    )
 
     # Collect nodes (unique terms)
     node_set: Set[str] = {t for (t,) in db_glossary if t and t.strip()}

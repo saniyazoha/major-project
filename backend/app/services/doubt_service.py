@@ -20,6 +20,8 @@ def build_doubt_response_dict(doubt: Doubt) -> dict:
         "created_at": doubt.created_at,
         "student_name": doubt.student.name if doubt.student else None,
         "student_rollno": doubt.student.rollno if doubt.student else None,
+        "lecture_title": doubt.lecture.title if doubt.lecture else None,
+        "subject_name": doubt.subject.name if doubt.subject else None,
     }
 
 
@@ -146,3 +148,22 @@ def answer_doubt(
     db.commit()
     db.refresh(doubt)
     return doubt, None
+
+
+
+def get_doubts_for_faculty(db: Session, faculty_id: int) -> List[dict]:
+    """Retrieve all student doubts on lectures owned by the authenticated faculty member."""
+    from app.models.lecture import Lecture
+    doubts = (
+        db.query(Doubt)
+        .join(Lecture, Doubt.lecture_id == Lecture.id)
+        .options(
+            joinedload(Doubt.lecture),
+            joinedload(Doubt.subject),
+            joinedload(Doubt.student),
+        )
+        .filter(Lecture.faculty_id == faculty_id)
+        .order_by(Doubt.created_at.desc())
+        .all()
+    )
+    return [build_doubt_response_dict(d) for d in doubts]

@@ -17,9 +17,10 @@ import {
   Trash2,
   MessageCircleQuestion,
   Sparkles,
+  AlertTriangle,
 } from "lucide-react";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { apiClient } from "../../api/client";
 
@@ -148,24 +149,60 @@ function FacultyLectureDetails() {
   const [activeTab, setActiveTab] = useState("transcript");
 
   const [realBackendLecture, setRealBackendLecture] = useState(null);
+  const [isLectureLoading, setIsLectureLoading] = useState(true);
+  const [lectureError, setLectureError] = useState(null);
+  const [lectureErrorStatus, setLectureErrorStatus] = useState(null);
+  const lectureRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
-    let isMounted = true;
-    if (lectureId) {
-      apiClient
-        .get(`/lectures/${lectureId}`)
-        .then((data) => {
-          if (isMounted && data) {
-            setRealBackendLecture(data);
-          }
-        })
-        .catch(() => {
-          // Ignore fetch error, fallback to mock data
-        });
-    }
+    isMountedRef.current = true;
     return () => {
-      isMounted = false;
+      isMountedRef.current = false;
     };
+  }, []);
+
+  const fetchLectureDetails = useCallback(async (targetLecId) => {
+    if (!targetLecId) return;
+    const currentRequestId = ++lectureRequestIdRef.current;
+
+    setIsLectureLoading(true);
+    setLectureError(null);
+    setLectureErrorStatus(null);
+
+    try {
+      const data = await apiClient.get(`/lectures/${targetLecId}`);
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== lectureRequestIdRef.current ||
+        String(lectureId) !== String(targetLecId)
+      ) {
+        return;
+      }
+      setRealBackendLecture(data);
+      setLectureError(null);
+      setLectureErrorStatus(null);
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== lectureRequestIdRef.current ||
+        String(lectureId) !== String(targetLecId)
+      ) {
+        return;
+      }
+      const status = err?.status || (err?.response ? err.response.status : 500);
+      setLectureErrorStatus(status);
+      setLectureError(err?.message || "Failed to load lecture details.");
+      setRealBackendLecture(null);
+    } finally {
+      if (
+        isMountedRef.current &&
+        currentRequestId === lectureRequestIdRef.current &&
+        String(lectureId) === String(targetLecId)
+      ) {
+        setIsLectureLoading(false);
+      }
+    }
   }, [lectureId]);
 
   /* =====================================================
@@ -319,11 +356,50 @@ function FacultyLectureDetails() {
   };
 
   /* =====================================================
+     DELETE LECTURE STATE & HANDLERS
+  ===================================================== */
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  const handleConfirmDelete = async () => {
+    if (!lectureId || isDeleting) return;
+
+    setIsDeleting(true);
+    setDeleteError("");
+
+    try {
+      await apiClient.delete(`/lectures/${lectureId}`);
+      setShowDeleteModal(false);
+      const targetSubjectId =
+        realBackendLecture?.subject_id ||
+        lecture?.subject_id ||
+        lecture?.subjectId;
+      if (targetSubjectId) {
+        navigate(`/faculty/subjects/${targetSubjectId}`);
+      } else {
+        navigate("/faculty/dashboard");
+      }
+    } catch (err) {
+      setDeleteError(
+        err.message || "Failed to delete lecture. Please try again."
+      );
+      setIsDeleting(false);
+    }
+  };
+
+  const handleCancelDelete = () => {
+    if (isDeleting) return;
+    setShowDeleteModal(false);
+    setDeleteError("");
+  };
+
+  /* =====================================================
      TRANSCRIPT STATE (REAL BACKEND INTEGRATION)
   ===================================================== */
 
   const [realTranscript, setRealTranscript] = useState(null);
-  const [transcriptStatus, setTranscriptStatus] = useState("idle"); // 'idle' | 'uploaded' | 'processing' | 'completed' | 'failed'
+  const [transcriptStatus, setTranscriptStatus] = useState("loading"); // 'loading' | 'uploaded' | 'processing' | 'completed' | 'failed'
   const [transcriptError, setTranscriptError] = useState(null);
   const [isTranscribeLoading, setIsTranscribeLoading] = useState(false);
   const [isSavingCorrection, setIsSavingCorrection] = useState(false);
@@ -333,43 +409,99 @@ function FacultyLectureDetails() {
   const [draftTranscriptSegments, setDraftTranscriptSegments] = useState([]);
   const [isEditingTranscript, setIsEditingTranscript] = useState(false);
 
-  // Initial fetch of transcript state
-  useEffect(() => {
-    let isMounted = true;
-    if (!lectureId) return;
+  const transcriptRequestIdRef = useRef(0);
 
-    apiClient
-      .get(`/lectures/${lectureId}/transcript`)
-      .then((data) => {
-        if (!isMounted) return;
-        setRealTranscript(data);
-        const status = data.status || "completed";
-        setTranscriptStatus(status);
-        if (data.error_message) {
-          setTranscriptError(data.error_message);
-        } else {
-          setTranscriptError(null);
-        }
-        const segs = parseTranscriptToSegments(data);
-        setTranscriptSegments(segs);
-      })
-      .catch((err) => {
-        if (!isMounted) return;
-        if (err.status === 404) {
-          setRealTranscript(null);
-          setTranscriptStatus("uploaded");
-          setTranscriptSegments([]);
-          setTranscriptError(null);
-        } else {
-          setTranscriptStatus("failed");
-          setTranscriptError(err.message || "Failed to fetch transcript");
-        }
-      });
+  const fetchTranscriptData = useCallback(async (targetLecId) => {
+    if (!targetLecId) return;
+    const currentRequestId = ++transcriptRequestIdRef.current;
 
-    return () => {
-      isMounted = false;
-    };
+    setTranscriptStatus("loading");
+    setTranscriptError(null);
+
+    try {
+      const data = await apiClient.get(`/lectures/${targetLecId}/transcript`);
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== transcriptRequestIdRef.current ||
+        String(lectureId) !== String(targetLecId)
+      ) {
+        return;
+      }
+
+      setRealTranscript(data);
+      const status = data.status || "completed";
+      setTranscriptStatus(status);
+      if (data.error_message) {
+        setTranscriptError(data.error_message);
+      } else {
+        setTranscriptError(null);
+      }
+      const segs = parseTranscriptToSegments(data);
+      setTranscriptSegments(segs);
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== transcriptRequestIdRef.current ||
+        String(lectureId) !== String(targetLecId)
+      ) {
+        return;
+      }
+
+      if (err?.status === 404) {
+        setRealTranscript(null);
+        setTranscriptStatus("uploaded");
+        setTranscriptSegments([]);
+        setTranscriptError(null);
+      } else {
+        setTranscriptStatus("failed");
+        setTranscriptError(err?.message || "Failed to fetch transcript");
+      }
+    }
   }, [lectureId]);
+
+  // Synchronized reset & initial fetch on lectureId change (Unit E)
+  useEffect(() => {
+    setRealBackendLecture(null);
+    setIsLectureLoading(true);
+    setLectureError(null);
+    setLectureErrorStatus(null);
+
+    setRealTranscript(null);
+    setTranscriptStatus("loading");
+    setTranscriptSegments([]);
+    setTranscriptError(null);
+
+    setNotes("");
+    setDraftNotes("");
+    setIsEditingNotes(false);
+    setNotesLoading(false);
+    setNotesError(null);
+
+    setFlashcards([]);
+    setDraftFlashcards([]);
+    setIsEditingFlashcards(false);
+    setFlashcardsLoading(false);
+    setFlashcardsError(null);
+
+    setQuizQuestions([]);
+    setDraftQuizQuestions([]);
+    setIsEditingQuiz(false);
+    setQuizzesLoading(false);
+    setQuizzesError(null);
+
+    setGlossaryItems([]);
+    setGlossaryLoading(false);
+    setGlossaryError(null);
+
+    setPackageLoaded(false);
+    setIsGenerating(false);
+    setGenerationError(null);
+
+    if (lectureId) {
+      fetchLectureDetails(lectureId);
+      fetchTranscriptData(lectureId);
+    }
+  }, [lectureId, fetchLectureDetails, fetchTranscriptData]);
 
   // Polling loop when status is 'processing'
   useEffect(() => {
@@ -429,39 +561,93 @@ function FacultyLectureDetails() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationError, setGenerationError] = useState(null);
   const [packageLoaded, setPackageLoaded] = useState(false);
-  const [glossaryItems, setGlossaryItems] = useState([]);
 
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notesError, setNotesError] = useState(null);
   const [notes, setNotes] = useState("");
   const [draftNotes, setDraftNotes] = useState("");
   const [isEditingNotes, setIsEditingNotes] = useState(false);
 
+  const [flashcardsLoading, setFlashcardsLoading] = useState(false);
+  const [flashcardsError, setFlashcardsError] = useState(null);
   const [flashcards, setFlashcards] = useState([]);
   const [draftFlashcards, setDraftFlashcards] = useState([]);
   const [isEditingFlashcards, setIsEditingFlashcards] = useState(false);
 
+  const [quizzesLoading, setQuizzesLoading] = useState(false);
+  const [quizzesError, setQuizzesError] = useState(null);
   const [quizQuestions, setQuizQuestions] = useState([]);
   const [draftQuizQuestions, setDraftQuizQuestions] = useState([]);
   const [isEditingQuiz, setIsEditingQuiz] = useState(false);
 
-  // Fetch real generated learning package from backend
-  const fetchGeneratedPackage = async (lecId) => {
-    if (!lecId) return;
+  const [glossaryLoading, setGlossaryLoading] = useState(false);
+  const [glossaryError, setGlossaryError] = useState(null);
+  const [glossaryItems, setGlossaryItems] = useState([]);
 
-    try {
-      // 1. Fetch Notes
+  const packageRequestIdRef = useRef(0);
+
+  // Fetch real generated learning package from backend independently (Unit C & E)
+  const fetchGeneratedPackage = useCallback(async (lecId) => {
+    if (!lecId) return;
+    const currentRequestId = ++packageRequestIdRef.current;
+
+    setNotesLoading(true);
+    setNotesError(null);
+    setFlashcardsLoading(true);
+    setFlashcardsError(null);
+    setQuizzesLoading(true);
+    setQuizzesError(null);
+    setGlossaryLoading(true);
+    setGlossaryError(null);
+
+    // 1. Fetch Notes (independent)
+    const fetchNotes = async () => {
       try {
         const noteData = await apiClient.get(`/lectures/${lecId}/notes`);
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
         if (noteData && noteData.markdown_content) {
           setNotes(noteData.markdown_content);
           setDraftNotes(noteData.markdown_content);
         }
       } catch (err) {
-        // Notes missing
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
+        if (err?.status !== 404) {
+          setNotesError(err?.message || "Failed to load notes.");
+        }
+      } finally {
+        if (
+          isMountedRef.current &&
+          currentRequestId === packageRequestIdRef.current &&
+          String(lectureId) === String(lecId)
+        ) {
+          setNotesLoading(false);
+        }
       }
+    };
 
-      // 2. Fetch Flashcards
+    // 2. Fetch Flashcards (independent)
+    const fetchFlashcards = async () => {
       try {
         const fcData = await apiClient.get(`/lectures/${lecId}/flashcards`);
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
         if (Array.isArray(fcData)) {
           const mappedFc = fcData.map((item) => ({
             id: item.id,
@@ -472,12 +658,38 @@ function FacultyLectureDetails() {
           setDraftFlashcards(mappedFc);
         }
       } catch (err) {
-        // Flashcards missing
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
+        if (err?.status !== 404) {
+          setFlashcardsError(err?.message || "Failed to load flashcards.");
+        }
+      } finally {
+        if (
+          isMountedRef.current &&
+          currentRequestId === packageRequestIdRef.current &&
+          String(lectureId) === String(lecId)
+        ) {
+          setFlashcardsLoading(false);
+        }
       }
+    };
 
-      // 3. Fetch Quizzes (endpoint: GET /lectures/{id}/quizzes)
+    // 3. Fetch Quizzes (independent)
+    const fetchQuizzes = async () => {
       try {
         const qData = await apiClient.get(`/lectures/${lecId}/quizzes`);
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
         if (Array.isArray(qData)) {
           const mappedQuiz = qData.map((item) => {
             let options = [];
@@ -501,34 +713,88 @@ function FacultyLectureDetails() {
           setDraftQuizQuestions(mappedQuiz);
         }
       } catch (err) {
-        // Quizzes missing
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
+        if (err?.status !== 404) {
+          setQuizzesError(err?.message || "Failed to load quizzes.");
+        }
+      } finally {
+        if (
+          isMountedRef.current &&
+          currentRequestId === packageRequestIdRef.current &&
+          String(lectureId) === String(lecId)
+        ) {
+          setQuizzesLoading(false);
+        }
       }
+    };
 
-      // 4. Fetch Glossary
+    // 4. Fetch Glossary (independent)
+    const fetchGlossary = async () => {
       try {
         const gData = await apiClient.get(`/lectures/${lecId}/glossary`);
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
         if (Array.isArray(gData)) {
           setGlossaryItems(gData);
         }
       } catch (err) {
-        // Glossary missing
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== packageRequestIdRef.current ||
+          String(lectureId) !== String(lecId)
+        ) {
+          return;
+        }
+        if (err?.status !== 404) {
+          setGlossaryError(err?.message || "Failed to load glossary.");
+        }
+      } finally {
+        if (
+          isMountedRef.current &&
+          currentRequestId === packageRequestIdRef.current &&
+          String(lectureId) === String(lecId)
+        ) {
+          setGlossaryLoading(false);
+        }
       }
+    };
 
+    await Promise.allSettled([
+      fetchNotes(),
+      fetchFlashcards(),
+      fetchQuizzes(),
+      fetchGlossary(),
+    ]);
+
+    if (
+      isMountedRef.current &&
+      currentRequestId === packageRequestIdRef.current &&
+      String(lectureId) === String(lecId)
+    ) {
       setPackageLoaded(true);
-    } catch (err) {
-      // General error
     }
-  };
+  }, [lectureId]);
 
   // Auto-fetch package if lecture status is 'draft' or 'broadcast'
   useEffect(() => {
-    if (realBackendLecture && lectureId) {
+    if (realBackendLecture && lectureId && !isLectureLoading) {
       const rawStatus = (realBackendLecture.status || "").toLowerCase();
       if ((rawStatus === "draft" || rawStatus === "broadcast") && !packageLoaded) {
         fetchGeneratedPackage(lectureId);
       }
     }
-  }, [realBackendLecture, lectureId, packageLoaded]);
+  }, [realBackendLecture, lectureId, isLectureLoading, packageLoaded, fetchGeneratedPackage]);
 
   // Generation trigger handler (POST /lectures/{id}/generate)
   const handleTriggerGeneration = async () => {
@@ -612,7 +878,7 @@ function FacultyLectureDetails() {
     };
   }, [lectureId, isGenerating, realBackendLecture?.status]);
 
-  // Render generation state card (Processing / Failure / Prompt)
+  // Render generation state card (Processing / Failure / Prompt) (Unit D)
   const renderGenerationStateCard = (tabTitle) => {
     const rawStatus = (realBackendLecture?.status || "").toLowerCase();
 
@@ -620,7 +886,7 @@ function FacultyLectureDetails() {
       return (
         <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
-            <RefreshCw size={36} style={{ color: "#1f6feb", animation: "spin 1.5s linear infinite" }} />
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1f6feb" }} />
           </div>
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Generating AI Learning Package...</h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
@@ -656,41 +922,64 @@ function FacultyLectureDetails() {
       );
     }
 
-    if (rawStatus !== "draft" && rawStatus !== "broadcast" && !packageLoaded) {
-      const isTranscriptReady = transcriptStatus === "completed";
+    // Do NOT display prerequisite card if materials already exist or lecture is draft/broadcast
+    const hasAnyMaterials =
+      Boolean(notes) ||
+      flashcards.length > 0 ||
+      quizQuestions.length > 0 ||
+      packageLoaded;
 
+    if (rawStatus === "draft" || rawStatus === "broadcast" || hasAnyMaterials) {
+      return null;
+    }
+
+    // If lecture metadata or transcript is still loading, wait before showing prerequisite prompt
+    if (isLectureLoading || transcriptStatus === "loading") {
       return (
         <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
-            <Sparkles size={38} style={{ color: isTranscriptReady ? "#1f6feb" : "#94a3b8" }} />
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
           </div>
-          <h3 style={{ fontSize: 18, marginBottom: 8 }}>
-            {isTranscriptReady ? "AI Learning Package Not Generated Yet" : "Transcript Required First"}
-          </h3>
-          <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
-            {isTranscriptReady
-              ? "The transcript is ready! Trigger AI content generation to produce structured Notes, Flashcards, Quiz questions, and Glossary terms."
-              : "Audio transcription must be completed before AI content generation can be triggered."}
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Checking Content Status...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Checking transcript and generated materials status...
           </p>
-          {isTranscriptReady && (
-            <div>
-              <button
-                type="button"
-                className="primary-action-button"
-                onClick={handleTriggerGeneration}
-                disabled={isGenerating}
-                style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
-              >
-                <Sparkles size={15} />
-                Generate Learning Package
-              </button>
-            </div>
-          )}
         </div>
       );
     }
 
-    return null;
+    // For genuinely unprocessed lectures:
+    const isTranscriptReady = transcriptStatus === "completed";
+
+    return (
+      <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+          <Sparkles size={38} style={{ color: isTranscriptReady ? "#1f6feb" : "#94a3b8" }} />
+        </div>
+        <h3 style={{ fontSize: 18, marginBottom: 8 }}>
+          {isTranscriptReady ? "AI Learning Package Not Generated Yet" : "Transcript Required First"}
+        </h3>
+        <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
+          {isTranscriptReady
+            ? "The transcript is ready! Trigger AI content generation to produce structured Notes, Flashcards, Quiz questions, and Glossary terms."
+            : "Audio transcription must be completed before AI content generation can be triggered."}
+        </p>
+        {isTranscriptReady && (
+          <div>
+            <button
+              type="button"
+              className="primary-action-button"
+              onClick={handleTriggerGeneration}
+              disabled={isGenerating}
+              style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+            >
+              <Sparkles size={15} />
+              Generate Learning Package
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   /* =====================================================
@@ -1050,11 +1339,25 @@ function FacultyLectureDetails() {
   ===================================================== */
 
   const renderTranscript = () => {
+    if (transcriptStatus === "loading") {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Transcript...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Fetching transcript details for this lecture...
+          </p>
+        </div>
+      );
+    }
+
     if (transcriptStatus === "processing") {
       return (
         <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
-            <RefreshCw size={36} style={{ color: "#1687c9", animation: "spin 1.5s linear infinite" }} />
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
           </div>
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Transcribing Lecture Audio...</h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
@@ -1064,7 +1367,7 @@ function FacultyLectureDetails() {
       );
     }
 
-    if (transcriptStatus === "uploaded" || (transcriptStatus === "idle" && transcriptSegments.length === 0)) {
+    if (transcriptStatus === "uploaded") {
       return (
         <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
@@ -1110,11 +1413,20 @@ function FacultyLectureDetails() {
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
             <X size={38} style={{ color: "#b42318", background: "#fef3f2", borderRadius: "50%", padding: 6 }} />
           </div>
-          <h3 style={{ fontSize: 18, marginBottom: 8, color: "#b42318" }}>Transcription Failed</h3>
+          <h3 style={{ fontSize: 18, marginBottom: 8, color: "#b42318" }}>Transcription Error</h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
-            {transcriptError || "An unexpected error occurred while processing the audio transcription."}
+            {transcriptError || "An unexpected error occurred while loading or processing the audio transcription."}
           </p>
-          <div>
+          <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+            <button
+              type="button"
+              className="secondary-action-button"
+              onClick={() => fetchTranscriptData(lectureId)}
+              style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+            >
+              <RefreshCw size={15} />
+              Retry Loading
+            </button>
             <button
               type="button"
               className="primary-action-button"
@@ -1124,13 +1436,13 @@ function FacultyLectureDetails() {
             >
               {isTranscribeLoading ? (
                 <>
-                  <RefreshCw size={15} style={{ animation: "spin 1.5s linear infinite" }} />
+                  <RefreshCw size={15} className="animate-spin" />
                   Retrying...
                 </>
               ) : (
                 <>
-                  <RefreshCw size={15} />
-                  Retry Transcription
+                  <FileText size={15} />
+                  Start Transcription
                 </>
               )}
             </button>
@@ -1321,6 +1633,43 @@ function FacultyLectureDetails() {
     const generationCard = renderGenerationStateCard("Notes");
     if (generationCard) return generationCard;
 
+    if (notesLoading) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Notes...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Fetching lecture notes and summary...
+          </p>
+        </div>
+      );
+    }
+
+    if (notesError) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <X size={38} style={{ color: "#b42318", background: "#fef3f2", borderRadius: "50%", padding: 6 }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8, color: "#b42318" }}>Failed to Load Notes</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
+            {notesError}
+          </p>
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={() => fetchGeneratedPackage(lectureId)}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <RefreshCw size={15} />
+            Retry
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div
         style={{
@@ -1467,45 +1816,35 @@ function FacultyLectureDetails() {
                 marginTop: 14,
               }}
             >
-              {glossaryItems.length > 0
-                ? glossaryItems.map((item) => (
-                    <div
-                      key={item.id || item.term}
-                      style={{
-                        padding: "10px 12px",
-                        background: "#f5f7fa",
-                        borderRadius: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      <div style={{ fontWeight: 700, color: "#1e293b", marginBottom: 3 }}>
-                        {item.term}
-                      </div>
-                      <div style={{ color: "#64748b", fontSize: 11, lineHeight: 1.5 }}>
-                        {item.definition}
-                      </div>
+              {glossaryLoading ? (
+                <div style={{ padding: "12px 0", color: "#64748b", fontSize: 12, display: "flex", alignItems: "center", gap: 8 }}>
+                  <RefreshCw size={14} className="animate-spin" style={{ color: "#1687c9" }} />
+                  Loading key topics...
+                </div>
+              ) : glossaryItems.length > 0 ? (
+                glossaryItems.map((item) => (
+                  <div
+                    key={item.id || item.term}
+                    style={{
+                      padding: "10px 12px",
+                      background: "#f5f7fa",
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: "#1e293b", marginBottom: 3 }}>
+                      {item.term}
                     </div>
-                  ))
-                : [
-                    "Operating Systems",
-                    "Process Management",
-                    "Memory Management",
-                    "File Management",
-                    "Device Management",
-                    "System Security",
-                  ].map((topic) => (
-                    <div
-                      key={topic}
-                      style={{
-                        padding: "9px 11px",
-                        background: "#f5f7fa",
-                        borderRadius: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      {topic}
+                    <div style={{ color: "#64748b", fontSize: 11, lineHeight: 1.5 }}>
+                      {item.definition}
                     </div>
-                  ))}
+                  </div>
+                ))
+              ) : (
+                <div style={{ padding: "10px 0", color: "#64748b", fontSize: 12 }}>
+                  No glossary terms available.
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1520,6 +1859,43 @@ function FacultyLectureDetails() {
   const renderFlashcards = () => {
     const generationCard = renderGenerationStateCard("Flashcards");
     if (generationCard) return generationCard;
+
+    if (flashcardsLoading) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Flashcards...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Fetching generated flashcards for this lecture...
+          </p>
+        </div>
+      );
+    }
+
+    if (flashcardsError) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <X size={38} style={{ color: "#b42318", background: "#fef3f2", borderRadius: "50%", padding: 6 }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8, color: "#b42318" }}>Failed to Load Flashcards</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
+            {flashcardsError}
+          </p>
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={() => fetchGeneratedPackage(lectureId)}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <RefreshCw size={15} />
+            Retry
+          </button>
+        </div>
+      );
+    }
 
     const cardsToRender = isEditingFlashcards ? draftFlashcards : flashcards;
 
@@ -1738,6 +2114,43 @@ function FacultyLectureDetails() {
   const renderQuiz = () => {
     const generationCard = renderGenerationStateCard("Quiz");
     if (generationCard) return generationCard;
+
+    if (quizzesLoading) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Quiz...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Fetching practice quiz questions for this lecture...
+          </p>
+        </div>
+      );
+    }
+
+    if (quizzesError) {
+      return (
+        <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <X size={38} style={{ color: "#b42318", background: "#fef3f2", borderRadius: "50%", padding: 6 }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8, color: "#b42318" }}>Failed to Load Quiz</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto 20px", fontSize: 13, lineHeight: 1.6 }}>
+            {quizzesError}
+          </p>
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={() => fetchGeneratedPackage(lectureId)}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <RefreshCw size={15} />
+            Retry
+          </button>
+        </div>
+      );
+    }
 
     const questionsToRender = isEditingQuiz
       ? draftQuizQuestions
@@ -2095,10 +2508,42 @@ function FacultyLectureDetails() {
   };
 
   /* =====================================================
-     NOT FOUND
+     METADATA LOADING & ERROR STATES (Unit A)
   ===================================================== */
 
-  if (!lecture) {
+  if (isLectureLoading) {
+    return (
+      <div className="page">
+        <button
+          type="button"
+          className="back-button"
+          onClick={() => navigate("/faculty/subjects")}
+        >
+          <ArrowLeft size={16} />
+          Back to Subjects
+        </button>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 20,
+            padding: 40,
+            textAlign: "center",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+            <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
+          </div>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Lecture...</h3>
+          <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
+            Fetching lecture details and materials...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (lectureErrorStatus === 404) {
     return (
       <div className="page">
         <button
@@ -2119,7 +2564,101 @@ function FacultyLectureDetails() {
         >
           <h2>Lecture not found</h2>
 
-          <p className="muted">The selected lecture could not be found.</p>
+          <p className="muted">The selected lecture could not be found or does not exist.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (lectureErrorStatus === 403) {
+    return (
+      <div className="page">
+        <button
+          type="button"
+          className="back-button"
+          onClick={() => navigate("/faculty/subjects")}
+        >
+          <ArrowLeft size={16} />
+          Back to Subjects
+        </button>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 20,
+            padding: 30,
+          }}
+        >
+          <h2 style={{ color: "#b42318" }}>Access Denied</h2>
+
+          <p className="muted">You do not have permission to view or manage this lecture.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (lectureError) {
+    return (
+      <div className="page">
+        <button
+          type="button"
+          className="back-button"
+          onClick={() => navigate("/faculty/subjects")}
+        >
+          <ArrowLeft size={16} />
+          Back to Subjects
+        </button>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 20,
+            padding: 30,
+            textAlign: "center",
+          }}
+        >
+          <h2 style={{ color: "#b42318", marginBottom: 8 }}>Failed to load lecture</h2>
+
+          <p className="muted" style={{ marginBottom: 20 }}>
+            {lectureError}
+          </p>
+
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={() => fetchLectureDetails(lectureId)}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            <RefreshCw size={15} />
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!realBackendLecture && !lecture) {
+    return (
+      <div className="page">
+        <button
+          type="button"
+          className="back-button"
+          onClick={() => navigate("/faculty/subjects")}
+        >
+          <ArrowLeft size={16} />
+          Back to Subjects
+        </button>
+
+        <div
+          className="card"
+          style={{
+            marginTop: 20,
+            padding: 30,
+          }}
+        >
+          <h2>Lecture not found</h2>
+
+          <p className="muted">The selected lecture could not be found or does not exist.</p>
         </div>
       </div>
     );
@@ -2209,6 +2748,25 @@ function FacultyLectureDetails() {
               flexWrap: "wrap",
             }}
           >
+            {transcriptStatus === "loading" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  padding: "6px 10px",
+                  borderRadius: 999,
+                  background: "#f1f3f6",
+                  color: "#667085",
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                <RefreshCw size={14} className="animate-spin" />
+                Loading...
+              </span>
+            )}
+
             {transcriptStatus === "completed" && (
               <span
                 style={{
@@ -2308,47 +2866,76 @@ function FacultyLectureDetails() {
         </div>
       </section>
 
-      {/* Publish controls */}
+      {/* Publish and management controls */}
 
       <section
         style={{
           marginTop: 20,
           display: "flex",
-          justifyContent: "flex-end",
+          justifyContent: "space-between",
+          alignItems: "center",
           gap: 9,
           flexWrap: "wrap",
         }}
       >
-        <button
-          type="button"
-          className="primary-action-button"
-          onClick={handleBroadcastLecture}
-          disabled={isPublishing || rawLectureStatus === "broadcast" || rawLectureStatus !== "draft"}
-          style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
-        >
-          {isPublishing ? (
-            <>
-              <RefreshCw size={15} style={{ animation: "spin 1.5s linear infinite" }} />
-              Broadcasting...
-            </>
-          ) : (
-            <>
-              <Radio size={15} />
-              {rawLectureStatus === "broadcast"
-                ? "Already Broadcasted"
-                : "Publish / Broadcast Lecture"}
-            </>
-          )}
-        </button>
+        <div>
+          <button
+            type="button"
+            className="danger-action-button"
+            onClick={() => setShowDeleteModal(true)}
+            disabled={isDeleting}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "9px 16px",
+              borderRadius: 8,
+              border: "1px solid #fecdca",
+              background: "#fffbfa",
+              color: "#d92d20",
+              fontWeight: 600,
+              fontSize: 14,
+              cursor: isDeleting ? "not-allowed" : "pointer",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <Trash2 size={15} />
+            Delete Lecture
+          </button>
+        </div>
 
-        <button
-          type="button"
-          className="secondary-action-button"
-          onClick={handleWithdrawBroadcast}
-          disabled={rawLectureStatus !== "broadcast"}
-        >
-          Withdraw broadcast
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="primary-action-button"
+            onClick={handleBroadcastLecture}
+            disabled={isPublishing || rawLectureStatus === "broadcast" || rawLectureStatus !== "draft"}
+            style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+          >
+            {isPublishing ? (
+              <>
+                <RefreshCw size={15} style={{ animation: "spin 1.5s linear infinite" }} />
+                Broadcasting...
+              </>
+            ) : (
+              <>
+                <Radio size={15} />
+                {rawLectureStatus === "broadcast"
+                  ? "Already Broadcasted"
+                  : "Publish / Broadcast Lecture"}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={handleWithdrawBroadcast}
+            disabled={rawLectureStatus !== "broadcast"}
+          >
+            Withdraw broadcast
+          </button>
+        </div>
       </section>
 
       {/* Status message */}
@@ -2366,6 +2953,180 @@ function FacultyLectureDetails() {
           }}
         >
           {publishMessage}
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {showDeleteModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-dialog-title"
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.65)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: 16,
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              maxWidth: 480,
+              width: "100%",
+              background: "#ffffff",
+              borderRadius: 14,
+              padding: 24,
+              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
+              border: "1px solid #fee4e2",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
+              <div
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: "50%",
+                  background: "#fee4e2",
+                  color: "#d92d20",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <AlertTriangle size={22} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <h3
+                  id="delete-dialog-title"
+                  style={{
+                    margin: 0,
+                    fontSize: 18,
+                    fontWeight: 700,
+                    color: "#1e293b",
+                  }}
+                >
+                  Delete Lecture
+                </h3>
+                <p
+                  style={{
+                    margin: "8px 0 0",
+                    fontSize: 14,
+                    lineHeight: 1.5,
+                    color: "#64748b",
+                  }}
+                >
+                  Are you sure you want to permanently delete{" "}
+                  <strong style={{ color: "#0f172a" }}>
+                    &ldquo;{lecture?.title || "this lecture"}&rdquo;
+                  </strong>
+                  ? This action cannot be undone.
+                </p>
+                <p
+                  style={{
+                    margin: "8px 0 0",
+                    fontSize: 13,
+                    lineHeight: 1.45,
+                    color: "#b42318",
+                    background: "#fef3f2",
+                    padding: "8px 12px",
+                    borderRadius: 6,
+                    border: "1px solid #fecdca",
+                  }}
+                >
+                  All associated materials—including the audio recording, transcript, generated notes, flashcards, quizzes, student attempts, doubts, and analytics—will be permanently deleted.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <div
+                role="alert"
+                style={{
+                  marginTop: 16,
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  background: "#fef2f2",
+                  border: "1px solid #f87171",
+                  color: "#991b1b",
+                  fontSize: 13,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <div
+              style={{
+                marginTop: 24,
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: 10,
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleCancelDelete}
+                disabled={isDeleting}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: 8,
+                  border: "1px solid #d0d5dd",
+                  background: "#ffffff",
+                  color: "#344054",
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: isDeleting ? "not-allowed" : "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                  padding: "8px 18px",
+                  borderRadius: 8,
+                  border: "none",
+                  background: "#d92d20",
+                  color: "#ffffff",
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: isDeleting ? "not-allowed" : "pointer",
+                  boxShadow: "0 1px 2px 0 rgba(16, 24, 40, 0.05)",
+                }}
+              >
+                {isDeleting ? (
+                  <>
+                    <RefreshCw size={15} style={{ animation: "spin 1.5s linear infinite" }} />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={15} />
+                    Delete Lecture
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import os
+import logging
 from collections import defaultdict
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
@@ -35,6 +36,8 @@ from app.services import (
     analytics_service,
     flashcard_service,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/lectures", tags=["lectures"])
 
@@ -122,12 +125,17 @@ def upload_lecture(
 @router.get("", response_model=List[LectureResponse], status_code=status.HTTP_200_OK)
 def get_lectures(
     batch_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Retrieve lectures accessible to the user based on role and enrollment."""
+    """Retrieve lectures accessible to the user based on role, enrollment, and optional subject filter."""
     return lecture_service.get_lectures_for_user(
-        db, user_id=current_user["user_id"], role=current_user["role"], batch_id=batch_id
+        db,
+        user_id=current_user["user_id"],
+        role=current_user["role"],
+        batch_id=batch_id,
+        subject_id=subject_id,
     )
 
 
@@ -150,6 +158,52 @@ def get_lecture(
             status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for this lecture"
         )
     return lecture
+
+
+@router.delete("/{lecture_id}", status_code=status.HTTP_200_OK)
+def delete_lecture(
+    lecture_id: int,
+    db: Session = Depends(get_db),
+    current_faculty: dict = Depends(require_faculty),
+):
+    """Delete a lecture and its associated materials, doubts, analytics, and audio file.
+
+    Requires owning faculty authorization.
+    """
+    faculty_id = current_faculty.get("user_id") or current_faculty.get("id")
+    success, error, storage_warning = lecture_service.delete_lecture(
+        db, lecture_id=lecture_id, faculty_id=faculty_id
+    )
+
+    if error == "LECTURE_NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lecture not found",
+        )
+    if error == "ACCESS_DENIED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to delete this lecture",
+        )
+    if not success or error:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete lecture: {error or 'Unknown error'}",
+        )
+
+    if storage_warning:
+        return {
+            "success": True,
+            "message": "Lecture deleted successfully, but audio storage cleanup is pending or failed",
+            "storage_cleanup": "failed",
+            "warning": "Audio file cleanup in storage could not be completed",
+        }
+
+    return {
+        "success": True,
+        "message": "Lecture and all associated materials deleted successfully",
+        "storage_cleanup": "completed",
+    }
 
 
 @router.post("/{lecture_id}/transcribe", status_code=status.HTTP_202_ACCEPTED)
@@ -827,11 +881,25 @@ def ask_ai_about_lecture(
             detail="Transcript is missing or not completed for this lecture",
         )
 
+    source_text = generation_service.select_source_text(transcript.corrected_text, transcript.raw_text)
+    if not source_text or not source_text.strip():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transcript is empty or unavailable for this lecture",
+        )
+
     try:
         answer = generation_service.ask_ai_about_lecture(transcript, payload.question)
         return AskAIResponse(answer=answer)
     except generation_service.GenerationError as e:
+        logger.error(f"Ask AI generation error for lecture {lecture_id}: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"LLM generation failed: {str(e)}",
+            detail="LLM generation failed: AI generation service is temporarily unavailable. Please try again later.",
+        )
+    except Exception as e:
+        logger.error(f"Unexpected error in Ask AI for lecture {lecture_id}: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="LLM generation failed: An unexpected error occurred while processing your request.",
         )

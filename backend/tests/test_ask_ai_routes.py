@@ -376,3 +376,154 @@ def test_ask_ai_empty_question_bad_request(ask_ai_setup):
 
     assert res.status_code == 400
     assert "Question text cannot be empty" in res.json()["detail"]
+
+
+def test_ask_ai_empty_transcript_text_returns_409(ask_ai_setup):
+    """Test 12: Completed transcript status with empty text returns 409 Conflict."""
+    client = ask_ai_setup["client"]
+    session = ask_ai_setup["session"]
+    fac = ask_ai_setup["faculty"]
+    lec_broadcast = ask_ai_setup["lecture_broadcast"]
+    headers = ask_ai_setup["headers_enrolled"]
+
+    empty_lec = Lecture(
+        title="Empty Transcript Lecture",
+        subject_id=lec_broadcast.subject_id,
+        batch_id=lec_broadcast.batch_id,
+        faculty_id=fac.id,
+        original_filename="empty.mp3",
+        file_type="audio/mpeg",
+        file_size=1024,
+        storage_path="lectures/empty.mp3",
+        status="broadcast",
+    )
+    session.add(empty_lec)
+    session.commit()
+
+    empty_trans = Transcript(
+        lecture_id=empty_lec.id,
+        raw_text="   ",
+        corrected_text="   ",
+        status="completed",
+    )
+    session.add(empty_trans)
+    session.commit()
+
+    res = client.post(
+        f"/lectures/{empty_lec.id}/ask-ai",
+        json={"question": "What is covered in this empty lecture?"},
+        headers=headers,
+    )
+
+    assert res.status_code == 409
+    assert "Transcript is empty or unavailable" in res.json()["detail"]
+
+
+def test_ask_ai_prompt_grounding_and_anti_hallucination_instructions(ask_ai_setup):
+    """Test 13: Prompt construction verifies transcript grounding and anti-hallucination rules."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    with patch("app.services.generation_service.call_groq_llm", return_value='{"answer": "Grounded response."}') as mock_llm:
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "What is preemption in OS?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 200
+    mock_llm.assert_called_once()
+    called_prompt = mock_llm.call_args[0][0]
+    called_system_prompt = mock_llm.call_args[1].get("system_prompt")
+
+    # Verify prompt contains mandatory grounding instructions
+    assert "MANDATORY INSTRUCTIONS & GROUNDING RULES" in called_prompt
+    assert "Answer the student's question accurately using ONLY the information directly provided" in called_prompt
+    assert "The lecture transcript does not contain enough information to answer this question" in called_prompt
+    assert "Do NOT invent facts, extrapolate beyond what is stated" in called_prompt
+    assert "What is preemption in OS?" in called_prompt
+
+    # Verify strict system prompt
+    assert called_system_prompt is not None
+    assert "strict, lecture-specific educational AI assistant" in called_system_prompt
+    assert "never invent facts" in called_system_prompt
+
+
+def test_ask_ai_resilient_parsing_markdown_code_fences(ask_ai_setup):
+    """Test 14: Resilient parsing handles markdown code block formatting gracefully."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    markdown_response = '```json\n{\n  "answer": "Paging divides physical memory into fixed frames."\n}\n```'
+
+    with patch("app.services.generation_service.call_groq_llm", return_value=markdown_response):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "What is paging?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 200
+    assert res.json()["answer"] == "Paging divides physical memory into fixed frames."
+
+
+def test_ask_ai_resilient_parsing_plain_text(ask_ai_setup):
+    """Test 15: Resilient parsing falls back cleanly if LLM provides plain text."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    plain_response = "Virtual memory uses paging to simulate physical memory."
+
+    with patch("app.services.generation_service.call_groq_llm", return_value=plain_response):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "What is virtual memory?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 200
+    assert res.json()["answer"] == "Virtual memory uses paging to simulate physical memory."
+
+
+def test_ask_ai_resilient_parsing_embedded_json_object(ask_ai_setup):
+    """Test 16: Resilient parsing extracts embedded JSON from conversational chatter."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    chatter_response = 'Here is the requested information:\n{"answer": "SJF minimizes average waiting time.", "extra": 123}\nHope this helps!'
+
+    with patch("app.services.generation_service.call_groq_llm", return_value=chatter_response):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "Why use SJF?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 200
+    assert res.json()["answer"] == "SJF minimizes average waiting time."
+
+
+def test_ask_ai_sanitized_500_error_hides_sensitive_traceback(ask_ai_setup):
+    """Test 17: Provider error messages and sensitive details are concealed from users on 500."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    sensitive_error = GenerationError("secret_groq_api_key_abc123: internal stack trace at https://api.groq.com")
+
+    with patch("app.services.generation_service.call_groq_llm", side_effect=sensitive_error):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "What is semaphore?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 500
+    detail = res.json()["detail"]
+    assert "LLM generation failed" in detail
+    assert "secret_groq_api_key_abc123" not in detail
+    assert "api.groq.com" not in detail

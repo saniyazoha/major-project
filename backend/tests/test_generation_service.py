@@ -150,6 +150,17 @@ def test_build_topic_segment_prompt_requests_all_four_content_types():
     assert "glossary" in prompt
 
 
+def test_build_topic_segment_prompt_glossary_quality_criteria():
+    """Verify prompt instructs LLM to extract technical concepts and explicitly exclude everyday analogies."""
+    prompt = build_topic_segment_prompt("Sample lecture transcript segment.", segment_index=0, total_segments=1)
+
+    assert "GLOSSARY EXTRACTION CRITERIA:" in prompt
+    assert "Extract ONLY genuinely important, subject-specific concepts" in prompt
+    assert "algorithms, data structures, named theories, models, frameworks" in prompt
+    assert "Everyday physical objects or metaphors used as conversational analogies" in prompt
+    assert "'bulb', 'switch', 'car', 'door'" in prompt
+
+
 def test_parse_and_validate_generation_json_valid_success():
     """Verify valid JSON matching expected schema parses successfully."""
     valid_json = json.dumps({

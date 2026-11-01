@@ -9,6 +9,93 @@ from app.services import storage_service, audio_chunking_service, transcription_
 
 MAX_CHUNK_RETRIES = 3
 INITIAL_BACKOFF_SECONDS = 1.0
+MAX_GLOSSARY_PROMPT_CHARS = 800
+GLOSSARY_PROMPT_PREFIX = "Glossary terms: "
+
+
+def score_glossary_term_priority(term: str) -> int:
+    """Calculate an acoustic priming priority score for a glossary term.
+
+    Higher score = higher technical specificity / acoustic priming value for Whisper.
+    Deterministic: returns an integer score.
+    """
+    if not term:
+        return 0
+    t = term.strip()
+    words = t.split()
+    word_count = len(words)
+
+    # 1. Acronyms & technical codes (e.g. CPU, RAM, PaaS, SaaS, IaaS, FaaS, JVM, OS, IP, VM):
+    if 2 <= len(t) <= 6 and t.isupper():
+        return 40
+    # Mixed-case acronyms/technical portmanteaus (PaaS, SaaS, IaaS, Qubit, JVM, DirectX, NoSQL):
+    if len(t) >= 3 and any(c.isupper() for c in t[1:]) and not t.islower() and word_count == 1:
+        return 38
+
+    # 2. Multi-word technical concepts (e.g. "Virtual Memory", "Deadlock Prevention", "Supervised Learning"):
+    if word_count >= 2:
+        caps_count = sum(1 for w in words if w and w[0].isupper())
+        return 30 + min(word_count, 4) * 2 + (3 if caps_count >= 2 else 0)
+
+    # 3. Kannada script terms (regional domain vocabulary benefits from Whisper priming):
+    if any("\u0C80" <= c <= "\u0CFF" for c in t):
+        return 28
+
+    # 4. Capitalized technical single terms (e.g. "Semaphore", "Deadlock", "Dijkstra", "Hypervisor"):
+    if len(t) >= 4 and t[0].isupper():
+        return 20
+
+    # 5. Generic or lowercase single words (e.g. "server", "input", "switch"):
+    return 10
+
+
+def build_glossary_prompt(terms: list[str], max_chars: int = MAX_GLOSSARY_PROMPT_CHARS) -> Optional[str]:
+    """Construct a Whisper vocabulary prompt bounded by max_chars selecting complete terms in order of priority.
+
+    Rules:
+    - Prioritizes distinctive, high-specificity technical terms, multi-word concepts, and acronyms over generic words.
+    - Preserves deterministic ordering for terms with equal priority scores (stable sort using original index).
+    - Guarantees total prompt length never exceeds max_chars (strict 800-char limit).
+    - Preserves complete terms (never cuts terms mid-word).
+    - Returns None if terms is empty or no complete term fits within max_chars.
+    """
+    if not terms:
+        return None
+
+    cleaned_terms = [t.strip() for t in terms if t and t.strip()]
+    if not cleaned_terms:
+        return None
+
+    prefix_len = len(GLOSSARY_PROMPT_PREFIX)
+    if prefix_len >= max_chars:
+        return None
+
+    available_budget = max_chars - prefix_len
+
+    # Score each term while keeping its original index for stable tie-breaking
+    scored_terms = []
+    for idx, term in enumerate(cleaned_terms):
+        score = score_glossary_term_priority(term)
+        scored_terms.append((score, idx, term))
+
+    # Sort descending by priority score; ties broken by original index (stable, deterministic)
+    scored_terms.sort(key=lambda x: (-x[0], x[1]))
+
+    selected: list[str] = []
+    current_len = 0
+
+    for _, _, term in scored_terms:
+        separator_cost = 2 if selected else 0  # ", "
+        cost = separator_cost + len(term)
+        if current_len + cost > available_budget:
+            continue
+        selected.append(term)
+        current_len += cost
+
+    if not selected:
+        return None
+
+    return GLOSSARY_PROMPT_PREFIX + ", ".join(selected)
 
 
 class TranscriptProcessingError(Exception):
@@ -63,8 +150,7 @@ def process_lecture_transcription(
         prompt = None
         if glossary_terms:
             terms_list = [t for (t,) in glossary_terms if t and t.strip()]
-            if terms_list:
-                prompt = "Glossary terms: " + ", ".join(terms_list)
+            prompt = build_glossary_prompt(terms_list, max_chars=MAX_GLOSSARY_PROMPT_CHARS)
 
         chunk_texts = []
         all_segments = []

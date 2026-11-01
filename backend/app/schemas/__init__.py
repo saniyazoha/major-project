@@ -16,7 +16,7 @@ from app.schemas.generation import (
     QuizResponse,
     GlossaryResponse,
 )
-from app.schemas.analytics import LectureAnalyticsResponse
+from app.schemas.analytics import LectureAnalyticsResponse, FacultyDashboardMetricsResponse
 from app.schemas.quiz_attempt import (
     QuizAttemptCreate,
     QuizAttemptResponse,
@@ -50,6 +50,7 @@ __all__ = [
     "QuizResponse",
     "GlossaryResponse",
     "LectureAnalyticsResponse",
+    "FacultyDashboardMetricsResponse",
     "QuizAttemptCreate",
     "QuizAttemptResponse",
     "StudentQuizResult",

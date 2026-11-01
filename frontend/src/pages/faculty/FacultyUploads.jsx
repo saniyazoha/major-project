@@ -14,6 +14,12 @@ import { useNavigate } from "react-router-dom";
 import { apiClient } from "../../api/client";
 import { subjects as mockSubjects } from "../../data/subjects";
 
+export const LANGUAGE_OPTIONS = [
+  { label: "Kannada", value: "kan" },
+  { label: "English", value: "eng" },
+  { label: "Mixed", value: "mix" },
+];
+
 function FacultyUploads() {
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
@@ -89,14 +95,7 @@ function FacultyUploads() {
      LANGUAGE OPTIONS
   ===================================================== */
 
-  const languageOptions = [
-    "English",
-    "Kannada",
-    "English + Kannada",
-    "English + Hindi",
-    "Kannada + English",
-    "Hindi + English",
-  ];
+  const languageOptions = LANGUAGE_OPTIONS;
 
   /* =====================================================
      FILE VALIDATION
@@ -511,9 +510,9 @@ function FacultyUploads() {
             >
               <option value="">Select language mix</option>
 
-              {languageOptions.map((language) => (
-                <option key={language} value={language}>
-                  {language}
+              {languageOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
                 </option>
               ))}
             </select>

@@ -65,3 +65,102 @@ def test_translate_audio_handles_api_failure_clearly(monkeypatch):
         transcription_service.translate_audio_to_english(b"dummy_bytes")
 
     assert "Groq ASR translation failed: Groq API 503 Service Unavailable" in str(exc_info.value)
+
+
+# =====================================================================
+# Tests for Prompt Bounding and Defensive Guard (Issue 1)
+# =====================================================================
+
+def test_truncate_prompt_defensive_handles_empty_or_whitespace():
+    assert transcription_service.truncate_prompt_defensive("") is None
+    assert transcription_service.truncate_prompt_defensive("   ") is None
+    assert transcription_service.truncate_prompt_defensive(None) is None
+
+
+def test_truncate_prompt_defensive_under_limit_preserved():
+    prompt = "Glossary terms: CPU, Memory, Deadlock"
+    result = transcription_service.truncate_prompt_defensive(prompt, max_chars=800)
+    assert result == prompt
+
+
+def test_truncate_prompt_defensive_exact_boundary():
+    # Exactly 800 characters
+    exact_800 = "x" * 800
+    assert transcription_service.truncate_prompt_defensive(exact_800, max_chars=800) == exact_800
+
+    # 801 characters without commas -> sliced to 800
+    oversized = "x" * 801
+    res = transcription_service.truncate_prompt_defensive(oversized, max_chars=800)
+    assert len(res) == 800
+
+
+def test_truncate_prompt_defensive_oversized_with_commas():
+    # Generate 1200+ characters of comma-separated terms
+    terms = [f"operating_system_concept_{i}" for i in range(50)]
+    huge_prompt = "Glossary terms: " + ", ".join(terms)
+    assert len(huge_prompt) > 1000
+
+    result = transcription_service.truncate_prompt_defensive(huge_prompt, max_chars=800)
+    assert result is not None
+    assert len(result) <= 800
+    assert not result.endswith(",")
+    assert not result.endswith(", ")
+
+
+def test_translate_audio_passes_prompt_to_groq_under_limit(monkeypatch):
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "gsk_test_mock_api_key_12345")
+
+    mock_response = MagicMock(text="Audio text", language="english", duration=10.0, segments=[])
+    mock_response.model_dump.return_value = {"text": "Audio text", "language": "english", "duration": 10.0, "segments": []}
+    mock_client = MagicMock()
+    mock_client.audio.translations.create.return_value = mock_response
+    monkeypatch.setattr(transcription_service, "get_groq_client", lambda: mock_client)
+
+    prompt = "Glossary terms: semaphore, mutex"
+    transcription_service.translate_audio_to_english(b"audio_bytes", prompt=prompt)
+
+    call_kwargs = mock_client.audio.translations.create.call_args.kwargs
+    assert "prompt" in call_kwargs
+    assert call_kwargs["prompt"] == prompt
+
+
+def test_translate_audio_clamps_oversized_direct_prompt(monkeypatch):
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "gsk_test_mock_api_key_12345")
+
+    mock_response = MagicMock(text="Audio text", language="english", duration=10.0, segments=[])
+    mock_response.model_dump.return_value = {"text": "Audio text", "language": "english", "duration": 10.0, "segments": []}
+    mock_client = MagicMock()
+    mock_client.audio.translations.create.return_value = mock_response
+    monkeypatch.setattr(transcription_service, "get_groq_client", lambda: mock_client)
+
+    huge_prompt = "Glossary terms: " + ", ".join([f"very_long_glossary_term_{i}" for i in range(100)])
+    assert len(huge_prompt) > 1500
+
+    transcription_service.translate_audio_to_english(b"audio_bytes", prompt=huge_prompt)
+
+    call_kwargs = mock_client.audio.translations.create.call_args.kwargs
+    assert "prompt" in call_kwargs
+    assert len(call_kwargs["prompt"]) <= 800
+    assert call_kwargs["prompt"].startswith("Glossary terms: ")
+
+
+def test_translate_audio_omits_prompt_when_none_or_empty(monkeypatch):
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "gsk_test_mock_api_key_12345")
+
+    mock_response = MagicMock(text="Audio text", language="english", duration=10.0, segments=[])
+    mock_response.model_dump.return_value = {"text": "Audio text", "language": "english", "duration": 10.0, "segments": []}
+    mock_client = MagicMock()
+    mock_client.audio.translations.create.return_value = mock_response
+    monkeypatch.setattr(transcription_service, "get_groq_client", lambda: mock_client)
+
+    # Test prompt=None
+    transcription_service.translate_audio_to_english(b"audio_bytes", prompt=None)
+    assert "prompt" not in mock_client.audio.translations.create.call_args.kwargs
+
+    # Test prompt=""
+    transcription_service.translate_audio_to_english(b"audio_bytes", prompt="")
+    assert "prompt" not in mock_client.audio.translations.create.call_args.kwargs
+
+    # Test prompt="   "
+    transcription_service.translate_audio_to_english(b"audio_bytes", prompt="   ")
+    assert "prompt" not in mock_client.audio.translations.create.call_args.kwargs
