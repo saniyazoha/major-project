@@ -3,9 +3,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.api.routes import health, auth, subjects, batches, lectures, students, doubts, faculty, flashcards
 
+docs_url = "/docs" if settings.DOCS_ENABLED else None
+redoc_url = "/redoc" if settings.DOCS_ENABLED else None
+openapi_url = "/openapi.json" if settings.DOCS_ENABLED else None
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    version="1.0.0"
+    version="1.0.0",
+    docs_url=docs_url,
+    redoc_url=redoc_url,
+    openapi_url=openapi_url,
 )
 
 app.add_middleware(
@@ -25,8 +32,6 @@ app.include_router(students.router)
 app.include_router(doubts.router)
 app.include_router(faculty.router)
 app.include_router(flashcards.router)
-
-
 
 
 @app.get("/")

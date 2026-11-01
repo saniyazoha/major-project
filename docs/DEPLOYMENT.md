@@ -1,0 +1,183 @@
+# Lect-AI — Pilot Deployment & Hosting Preparation Reference
+
+This document outlines the deployment configuration, infrastructure dependencies, hosting preparation, and verification procedures for the Lect-AI single-lecturer online pilot.
+
+---
+
+## 1. Hosting Architecture Overview
+
+```
+                      +-----------------------------+
+                      |       Student / Faculty     |
+                      |        Web Browsers         |
+                      +--------------+--------------+
+                                     |
+               HTTPS (Static SPA)    |    HTTPS (API + JWT)
+                                     v
++-----------------------------+             +-------------------------------+
+|      Netlify Frontend       |             |  Hugging Face Spaces Backend  |
+|   (React 18 + Vite SPA)     |             |      (FastAPI + Docker)       |
+|                             |             |                               |
+|  - Build: npm run build     |             |  - Base: python:3.11-slim     |
+|  - Publish: frontend/dist   |             |  - User: UID 1000 (non-root)  |
+|  - SPA Redirects: 200 rewrite             |  - Port: 7860 (0.0.0.0)       |
++-----------------------------+             |  - Workers: 1 (coordinator)   |
+                                            +---------------+---------------+
+                                                            |
+                                 +--------------------------+--------------------------+
+                                 |                                                     |
+                                 v                                                     v
+                  +------------------------------+                      +-------------------------------+
+                  |       Supabase Cloud         |                      |        Groq Cloud API         |
+                  |                              |                      |                               |
+                  |  - PostgreSQL + pgvector     |                      |  - Whisper Large v3 (ASR)     |
+                  |  - Storage: "lectures" bucket|                      |  - LLaMA 3.3-70B (Gen)        |
+                  +------------------------------+                      +-------------------------------+
+```
+
+---
+
+## 2. Hugging Face Spaces (Backend Docker)
+
+### Docker SDK Specification
+- **Base Image:** `python:3.11-slim` (Debian Bookworm)
+- **Container User:** Hugging Face Spaces requires running as a non-root user with UID `1000` (`user`).
+- **Working Directory:** `/home/user/app`
+- **Listening Host & Port:** Bound to `0.0.0.0`, port dynamic via `${PORT:-7860}`.
+- **Worker Configuration:** Runs Uvicorn with `--workers 1` to ensure thread-safe operation of the in-memory `GroqConcurrencyCoordinator` semaphore without cross-process rate-limit leaks.
+- **Audio Processing System Dependency:** `ffmpeg` and `ffprobe` are installed via `apt-get` for audio duration probing and 170-second fixed chunking.
+- **PyTorch Optimization:** CPU-only PyTorch wheels are pre-installed via `https://download.pytorch.org/whl/cpu` to avoid downloading ~2.5GB of unneeded CUDA/GPU binaries.
+
+### Required Repository Structure for Spaces
+To deploy the backend on Hugging Face Spaces:
+- Initialize the Space with Docker SDK.
+- The Space repository root should contain the files from `backend/`:
+  - `Dockerfile`
+  - `.dockerignore`
+  - `requirements.txt`
+  - `app/` (FastAPI application code)
+  - `alembic/` & `alembic.ini` (database migration scripts)
+
+### Non-Persistent Ephemeral Disk Limitation
+> [!WARNING]
+> Hugging Face Spaces free-tier container filesystems are ephemeral. Any files written to container local disk (such as `/home/user/app/uploads/` or `/tmp/`) are destroyed whenever the container restarts, sleeps, or rebuilds. All audio files and permanent assets **must** be stored in Supabase Storage (`lectures` bucket), and all application state must reside in Supabase PostgreSQL.
+
+### Required Space Secrets & Variables
+Configure the following in **Hugging Face Space -> Settings -> Variables and secrets**:
+
+| Variable Name | Type | Value / Purpose |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | **Secret** | Supabase connection string: `postgresql+psycopg://postgres:[PWD]@db.[REF].supabase.co:5432/postgres?sslmode=require` |
+| `SECRET_KEY` | **Secret** | Cryptographically secure random JWT signing key (min 32 bytes) |
+| `ALGORITHM` | Variable | `HS256` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES`| Variable | Token validity duration in minutes (e.g. `10080` for 7 days) |
+| `SUPABASE_URL` | Variable | Supabase project API URL (e.g. `https://[PROJECT-ID].supabase.co`) |
+| `SUPABASE_SERVICE_KEY` | **Secret** | Supabase `service_role` secret key for backend storage management |
+| `SUPABASE_STORAGE_BUCKET` | Variable | Name of the audio storage bucket (default: `lectures`) |
+| `GROQ_API_KEY` | **Secret** | Groq Cloud API key (`gsk_...`) |
+| `GROQ_MODEL` | Variable | `whisper-large-v3` |
+| `GROQ_LLM_MODEL` | Variable | `llama-3.3-70b-versatile` |
+| `CORS_ORIGINS` | Variable | Comma-separated list including your Netlify URL (e.g. `https://[SITE].netlify.app,http://localhost:5173`) |
+| `DOCS_ENABLED` | Variable | Set to `false` in production to disable public `/docs` and `/redoc` |
+| `ENVIRONMENT` | Variable | `production` |
+
+---
+
+## 3. Netlify (Frontend)
+
+### Build and Directory Settings
+- **Base directory:** `frontend` (if deploying from monorepo) or repository root
+- **Build command:** `npm run build`
+- **Publish directory:** `frontend/dist` (or `dist` relative to base directory)
+
+### Single Page Application (SPA) Routing
+Vite and React Router require client-side routing fallback. Without configuration, refreshing nested routes (e.g., `/student/lectures/1`) results in a Netlify 404.
+The following assets are provided:
+- **`frontend/public/_redirects`:** Copied by Vite into `dist/_redirects`:
+  ```
+  /*    /index.html   200
+  ```
+- **`netlify.toml`:** Configured in repository root for monorepo detection:
+  ```toml
+  [build]
+    base = "frontend"
+    publish = "dist"
+    command = "npm run build"
+
+  [[redirects]]
+    from = "/*"
+    to = "/index.html"
+    status = 200
+  ```
+
+### Required Netlify Environment Variables
+Configure in **Netlify Site -> Site Configuration -> Environment variables**:
+
+| Variable Name | Purpose | Example Value |
+| :--- | :--- | :--- |
+| `VITE_API_BASE_URL` | Hugging Face Spaces backend API endpoint | `https://[USERNAME]-[SPACE-NAME].hf.space` |
+
+> [!NOTE]
+> Do not append a trailing slash to `VITE_API_BASE_URL`. The frontend client automatically normalizes endpoints.
+
+---
+
+## 4. Supabase (Database & Storage)
+
+- **Database:** Supabase PostgreSQL with `pgvector` extension installed.
+  - Connection mode: Direct connection (`port 5432`) or transaction pooler (`port 6543`).
+  - Driver requirement: Python `psycopg3` requires `postgresql+psycopg://` URI scheme.
+  - SSL requirement: Append `?sslmode=require` to `DATABASE_URL`.
+- **Audio Storage:**
+  - Bucket name: `lectures`
+  - Access policy: Private bucket managed via `SUPABASE_SERVICE_KEY`.
+
+---
+
+## 5. Health Endpoints & Monitoring
+
+The backend exposes separated liveness and readiness endpoints:
+
+| Endpoint | Method | Type | Description | Recommended Monitoring Usage |
+| :--- | :--- | :--- | :--- | :--- |
+| `/health` | GET | Liveness | Returns `{"status": "ok"}` with HTTP 200. Zero I/O, does not touch DB or models. | Hugging Face Spaces container liveness probe |
+| `/health/liveness` | GET | Liveness | Alias for `/health`. | Container orchestrator liveness checks |
+| `/health/readiness` | GET | Readiness | Executes a bounded `SELECT 1` against PostgreSQL. Returns HTTP 200 if connected, 503 if unreachable. | Deployment readiness check before user routing |
+| `/health/ready` | GET | Readiness | Alias for `/health/readiness`. | Uptime monitors / pre-traffic verification |
+| `/health/db` | GET | Readiness | Backward-compatible alias for database readiness. | Legacy health check compatibility |
+
+---
+
+## 6. Pre-Deployment Verification Checklist
+
+Perform the following manual tests after configuring environments:
+
+1. **Backend Liveness Probe:**
+   ```bash
+   curl -I https://[SPACE-NAME].hf.space/health
+   # Expected: HTTP 200 OK
+   ```
+2. **Backend Database Readiness Probe:**
+   ```bash
+   curl -i https://[SPACE-NAME].hf.space/health/readiness
+   # Expected: HTTP 200 OK, {"status": "ok", "database": "connected"}
+   ```
+3. **CORS Preflight Verification:**
+   ```bash
+   curl -I -X OPTIONS https://[SPACE-NAME].hf.space/health \
+     -H "Origin: https://[YOUR-SITE].netlify.app" \
+     -H "Access-Control-Request-Method: GET"
+   # Expected: access-control-allow-origin: https://[YOUR-SITE].netlify.app
+   ```
+4. **API Documentation Protection:**
+   ```bash
+   curl -I https://[SPACE-NAME].hf.space/docs
+   # Expected: HTTP 404 Not Found (when DOCS_ENABLED=false)
+   ```
+5. **Frontend SPA Nested Route Refresh:**
+   - Log in and navigate to a nested view (e.g. `/faculty/dashboard` or `/student/lectures/1`).
+   - Trigger a hard browser reload (`Ctrl + F5` / `Cmd + Shift + R`).
+   - Verify page renders without Netlify 404.
+6. **Authentication & Session Persistence:**
+   - Log in with faculty credentials.
+   - Verify JWT is stored and session restores properly across page reload.

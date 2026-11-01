@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
 import urllib.parse
 import os
+import json
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
@@ -29,16 +30,51 @@ class Settings(BaseSettings):
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
 
+    # Deployment & API Documentation Settings
+    ENVIRONMENT: str = "development"
+    PORT: int = 7860
+    DOCS_ENABLED: bool = True
+
     # CORS Settings
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:5174"
 
     @property
     def cors_origins_list(self) -> list[str]:
+        default_dev_origins = ["http://localhost:5173", "http://localhost:5174"]
         if not self.CORS_ORIGINS:
-            return []
-        if isinstance(self.CORS_ORIGINS, list):
-            return [o.strip() for o in self.CORS_ORIGINS if o and o.strip()]
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o and o.strip()]
+            return default_dev_origins
+
+        raw = self.CORS_ORIGINS
+        parsed_items: list[str] = []
+        if isinstance(raw, list):
+            parsed_items = [str(item) for item in raw]
+        elif isinstance(raw, str):
+            raw_str = raw.strip()
+            if raw_str.startswith("[") and raw_str.endswith("]"):
+                try:
+                    parsed = json.loads(raw_str)
+                    if isinstance(parsed, list):
+                        parsed_items = [str(item) for item in parsed]
+                    else:
+                        parsed_items = raw_str.split(",")
+                except Exception:
+                    parsed_items = raw_str.split(",")
+            else:
+                parsed_items = raw_str.split(",")
+
+        cleaned: list[str] = []
+        for item in parsed_items:
+            normalized = item.strip().rstrip("/")
+            # Disallow insecure wildcards in production origin lists
+            if normalized and normalized != "*" and normalized not in cleaned:
+                cleaned.append(normalized)
+
+        # Preserve local development origins if not already present
+        for dev_origin in default_dev_origins:
+            if dev_origin not in cleaned:
+                cleaned.append(dev_origin)
+
+        return cleaned or default_dev_origins
 
     model_config = SettingsConfigDict(
         env_file=ENV_PATH,
