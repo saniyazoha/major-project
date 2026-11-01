@@ -1,4 +1,6 @@
 import os
+import pytest
+from pydantic import ValidationError
 from app.core.config import Settings
 
 
@@ -22,3 +24,50 @@ def test_postgres_url_normalization():
         assert settings.DATABASE_URL == "postgresql+psycopg://user:pass@dbhost:5432/dbname"
     finally:
         os.environ.pop("DATABASE_URL", None)
+
+
+def test_secret_key_dev_allows_default():
+    """Verify local development mode allows default development secret."""
+    os.environ["ENVIRONMENT"] = "development"
+    try:
+        settings = Settings()
+        assert settings.SECRET_KEY == "sabha-secret-key-phase1-backend-dev-mode-32bytes"
+    finally:
+        os.environ.pop("ENVIRONMENT", None)
+
+
+def test_secret_key_production_rejects_default_fallback():
+    """Verify production mode rejects the insecure development fallback."""
+    os.environ["ENVIRONMENT"] = "production"
+    try:
+        with pytest.raises(ValidationError) as exc_info:
+            Settings()
+        assert "Insecure development fallback is prohibited" in str(exc_info.value)
+    finally:
+        os.environ.pop("ENVIRONMENT", None)
+
+
+def test_secret_key_production_rejects_short_secret():
+    """Verify production mode rejects secrets shorter than 32 characters."""
+    os.environ["ENVIRONMENT"] = "production"
+    os.environ["SECRET_KEY"] = "short-secret-key-12345"
+    try:
+        with pytest.raises(ValidationError) as exc_info:
+            Settings()
+        assert "at least 32 characters long" in str(exc_info.value)
+    finally:
+        os.environ.pop("ENVIRONMENT", None)
+        os.environ.pop("SECRET_KEY", None)
+
+
+def test_secret_key_production_accepts_strong_secret():
+    """Verify production mode accepts an explicitly configured strong secret."""
+    strong_secret = "c" * 40
+    os.environ["ENVIRONMENT"] = "production"
+    os.environ["SECRET_KEY"] = strong_secret
+    try:
+        settings = Settings()
+        assert settings.SECRET_KEY == strong_secret
+    finally:
+        os.environ.pop("ENVIRONMENT", None)
+        os.environ.pop("SECRET_KEY", None)

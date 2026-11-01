@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 import urllib.parse
 import os
 import json
@@ -81,6 +81,27 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
+    @model_validator(mode="after")
+    def validate_production_configuration(self) -> "Settings":
+        is_production = self.ENVIRONMENT.lower() in ("production", "prod")
+        insecure_fallbacks = [
+            "sabha-secret-key-phase1-backend-dev-mode-32bytes",
+            "your-secret-key-change-in-production-please",
+            "secret",
+            "changeme",
+        ]
+        if is_production:
+            if not self.SECRET_KEY or self.SECRET_KEY.strip() in insecure_fallbacks:
+                raise ValueError(
+                    "Production environment requires an explicitly configured SECRET_KEY. "
+                    "Insecure development fallback is prohibited."
+                )
+            if len(self.SECRET_KEY.strip()) < 32:
+                raise ValueError(
+                    "Production SECRET_KEY must be at least 32 characters long."
+                )
+        return self
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

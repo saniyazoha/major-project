@@ -1,0 +1,40 @@
+# Version Control
+.git/
+.gitignore
+
+# Frontend (Not needed in backend container)
+frontend/
+node_modules/
+
+# Documentation & Specifications
+docs/
+*.md
+
+# Environment Files & Secrets (NEVER bake into image)
+.env
+.env.*
+*.env
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# Backend tests & local uploads
+backend/tests/
+backend/uploads/
+uploads/
+backend/prd_*.txt

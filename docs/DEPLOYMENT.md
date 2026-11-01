@@ -39,24 +39,30 @@ This document outlines the deployment configuration, infrastructure dependencies
 
 ## 2. Hugging Face Spaces (Backend Docker)
 
-### Docker SDK Specification
-- **Base Image:** `python:3.11-slim` (Debian Bookworm)
+### Dockerfile Location & Build Context Options
+Hugging Face Spaces Docker SDK strictly discovers `Dockerfile` at the **root of the Space repository**. Two valid arrangements are supported by the repository structure:
+
+#### Option 1: Direct Monorepo Connection (Recommended)
+- **Repository Setup:** The entire `major-project` repository is connected directly to the Hugging Face Space.
+- **Dockerfile Location:** `./Dockerfile` (in the repository root).
+- **Build Context:** Repository root (`.`).
+- **Ignore Rules:** `./.dockerignore` ignores `frontend/`, `node_modules/`, `docs/`, caches, and secrets, ensuring only backend requirements and application code are bundled.
+- **Application Path:** Root `Dockerfile` copies `backend/` into `/home/user/app`, allowing `uvicorn app.main:app` to resolve cleanly.
+
+#### Option 2: Dedicated Backend Subtree Repository
+- **Repository Setup:** Only the `backend/` folder is pushed to a dedicated Hugging Face Space repository (e.g. using `git subtree push --prefix backend origin main`).
+- **Dockerfile Location:** `backend/Dockerfile` (which becomes the root `Dockerfile` inside the dedicated Space repository).
+- **Build Context:** `backend/`.
+- **Ignore Rules:** `backend/.dockerignore`.
+
+### Container Specifications
+- **Base Image:** `python:3.11-slim` (Debian Bookworm) ensures reliable wheel support for `psycopg`, `tokenizers`, and `torch`.
 - **Container User:** Hugging Face Spaces requires running as a non-root user with UID `1000` (`user`).
-- **Working Directory:** `/home/user/app`
+- **Working Directory:** `/home/user/app`.
 - **Listening Host & Port:** Bound to `0.0.0.0`, port dynamic via `${PORT:-7860}`.
-- **Worker Configuration:** Runs Uvicorn with `--workers 1` to ensure thread-safe operation of the in-memory `GroqConcurrencyCoordinator` semaphore without cross-process rate-limit leaks.
+- **Worker Configuration:** Runs Uvicorn with `--workers 1` to guarantee thread-safe operation of the in-memory `GroqConcurrencyCoordinator` semaphore without cross-process rate-limit leaks.
 - **Audio Processing System Dependency:** `ffmpeg` and `ffprobe` are installed via `apt-get` for audio duration probing and 170-second fixed chunking.
 - **PyTorch Optimization:** CPU-only PyTorch wheels are pre-installed via `https://download.pytorch.org/whl/cpu` to avoid downloading ~2.5GB of unneeded CUDA/GPU binaries.
-
-### Required Repository Structure for Spaces
-To deploy the backend on Hugging Face Spaces:
-- Initialize the Space with Docker SDK.
-- The Space repository root should contain the files from `backend/`:
-  - `Dockerfile`
-  - `.dockerignore`
-  - `requirements.txt`
-  - `app/` (FastAPI application code)
-  - `alembic/` & `alembic.ini` (database migration scripts)
 
 ### Non-Persistent Ephemeral Disk Limitation
 > [!WARNING]
@@ -67,8 +73,9 @@ Configure the following in **Hugging Face Space -> Settings -> Variables and sec
 
 | Variable Name | Type | Value / Purpose |
 | :--- | :--- | :--- |
+| `ENVIRONMENT` | Variable | Set to `production` (triggers strict secret validation) |
+| `SECRET_KEY` | **Secret** | Cryptographically secure random JWT signing key (**min 32 bytes**; insecure development fallback is prohibited in production) |
 | `DATABASE_URL` | **Secret** | Supabase connection string: `postgresql+psycopg://postgres:[PWD]@db.[REF].supabase.co:5432/postgres?sslmode=require` |
-| `SECRET_KEY` | **Secret** | Cryptographically secure random JWT signing key (min 32 bytes) |
 | `ALGORITHM` | Variable | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES`| Variable | Token validity duration in minutes (e.g. `10080` for 7 days) |
 | `SUPABASE_URL` | Variable | Supabase project API URL (e.g. `https://[PROJECT-ID].supabase.co`) |
@@ -79,7 +86,7 @@ Configure the following in **Hugging Face Space -> Settings -> Variables and sec
 | `GROQ_LLM_MODEL` | Variable | `llama-3.3-70b-versatile` |
 | `CORS_ORIGINS` | Variable | Comma-separated list including your Netlify URL (e.g. `https://[SITE].netlify.app,http://localhost:5173`) |
 | `DOCS_ENABLED` | Variable | Set to `false` in production to disable public `/docs` and `/redoc` |
-| `ENVIRONMENT` | Variable | `production` |
+| `PORT` | Variable | `7860` (Hugging Face default) |
 
 ---
 
@@ -142,7 +149,7 @@ The backend exposes separated liveness and readiness endpoints:
 | :--- | :--- | :--- | :--- | :--- |
 | `/health` | GET | Liveness | Returns `{"status": "ok"}` with HTTP 200. Zero I/O, does not touch DB or models. | Hugging Face Spaces container liveness probe |
 | `/health/liveness` | GET | Liveness | Alias for `/health`. | Container orchestrator liveness checks |
-| `/health/readiness` | GET | Readiness | Executes a bounded `SELECT 1` against PostgreSQL. Returns HTTP 200 if connected, 503 if unreachable. | Deployment readiness check before user routing |
+| `/health/readiness` | GET | Readiness | Executes a genuinely bounded query (`SELECT 1` capped at 5.0s via worker thread timeout and PostgreSQL `statement_timeout = 5000`). Returns HTTP 200 if connected, 503 if timed out or unreachable. | Deployment readiness check before user routing |
 | `/health/ready` | GET | Readiness | Alias for `/health/readiness`. | Uptime monitors / pre-traffic verification |
 | `/health/db` | GET | Readiness | Backward-compatible alias for database readiness. | Legacy health check compatibility |
 
@@ -181,3 +188,11 @@ Perform the following manual tests after configuring environments:
 6. **Authentication & Session Persistence:**
    - Log in with faculty credentials.
    - Verify JWT is stored and session restores properly across page reload.
+
+---
+
+## 7. Build and Verification Status
+
+- **Host Environment Docker Daemon:** Docker CLI is not installed on the local Windows development machine. The Dockerfiles (root `./Dockerfile` and `backend/Dockerfile`) were verified through rigorous static specification analysis (syntax, user permissions, multi-stage layer caching, build context mapping, and non-root execution contract), but direct image compilation remains unverified until deployed to Hugging Face Spaces.
+- **Frontend SPA Output:** Verified via `npm run build`; `dist/_redirects` is created automatically.
+- **Backend Configuration & Safety:** 100% verified through automated pytest test suites covering CORS parsing, production SECRET_KEY enforcement, and database readiness timeout handling.

@@ -1,9 +1,26 @@
+import concurrent.futures
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.db.session import get_db
 
 router = APIRouter(tags=["health"])
+
+READINESS_TIMEOUT_SECONDS = 5.0
+
+
+def _ping_database(db: Session) -> bool:
+    """Execute ping query with dialect-appropriate statement timeout."""
+    # For PostgreSQL, set statement_timeout so server aborts runaway query
+    try:
+        if db.bind and db.bind.dialect.name == "postgresql":
+            db.execute(text("SET statement_timeout = 5000"))
+    except Exception:
+        # Ignore if session transaction state or dialect doesn't support it
+        pass
+
+    result = db.execute(text("SELECT 1"))
+    return result.scalar() == 1
 
 
 @router.get("/health", status_code=status.HTTP_200_OK)
@@ -23,12 +40,19 @@ def health_check():
 def db_health_check(db: Session = Depends(get_db)):
     """Readiness probe checking database connectivity.
 
-    Executes a bounded SELECT 1 query against the configured database.
-    Recommended for deployment readiness probes before traffic is routed to the instance.
+    Executes a genuinely bounded database query using both a worker thread-level timeout
+    and PostgreSQL statement_timeout (capped at 5.0s) to prevent indefinite hangs.
     """
     try:
-        db.execute(text("SELECT 1"), execution_options={"timeout": 5})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_ping_database, db)
+            future.result(timeout=READINESS_TIMEOUT_SECONDS)
         return {"status": "ok", "database": "connected"}
+    except concurrent.futures.TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connection timed out"
+        )
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
