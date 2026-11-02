@@ -608,7 +608,6 @@ MANDATORY INSTRUCTIONS & ANTI-HALLUCINATION RULES:
 EXPECTED JSON SCHEMA:
 {{
   "notes_markdown": "Markdown formatted detailed notes for this segment",
-  "summary_text": "Concise summary contribution summarizing key points of this segment",
   "flashcards": [
     {{
       "question": "Clear question testing a key concept",
@@ -659,16 +658,13 @@ def parse_and_validate_generation_json(response_text: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise GenerationParseError(f"Expected JSON object (dict), got {type(data).__name__}")
 
-    required_keys = {"notes_markdown", "summary_text", "flashcards", "quizzes", "glossary"}
+    required_keys = {"notes_markdown", "flashcards", "quizzes", "glossary"}
     missing_keys = required_keys - set(data.keys())
     if missing_keys:
         raise GenerationParseError(f"JSON response missing required keys: {sorted(list(missing_keys))}")
 
     if not isinstance(data["notes_markdown"], str):
         raise GenerationParseError("Field 'notes_markdown' must be a string")
-
-    if not isinstance(data["summary_text"], str):
-        raise GenerationParseError("Field 'summary_text' must be a string")
 
     if not isinstance(data["flashcards"], list):
         raise GenerationParseError("Field 'flashcards' must be a list")
@@ -998,7 +994,6 @@ def process_lecture_generation(
 
     # In-memory accumulators
     notes_parts: List[str] = []
-    summary_parts: List[str] = []
     all_flashcards: List[Dict[str, str]] = []
     all_quizzes: List[Dict[str, Any]] = []
     all_glossary: List[Dict[str, str]] = []
@@ -1082,9 +1077,6 @@ def process_lecture_generation(
             if parsed_data.get("notes_markdown", "").strip():
                 notes_parts.append(parsed_data["notes_markdown"].strip())
 
-            if parsed_data.get("summary_text", "").strip():
-                summary_parts.append(parsed_data["summary_text"].strip())
-
             all_flashcards.extend(parsed_data.get("flashcards", []))
             all_quizzes.extend(parsed_data.get("quizzes", []))
             all_glossary.extend(parsed_data.get("glossary", []))
@@ -1098,13 +1090,12 @@ def process_lecture_generation(
         db.query(NoteEmbedding).filter(NoteEmbedding.lecture_id == lecture.id).delete(synchronize_session="fetch")
         db.flush()
 
-        # Construct single Note row
+        # Construct single Note row (summary generation retired; persist empty string for NOT NULL compatibility)
         combined_notes = "\n\n---\n\n".join(notes_parts) if notes_parts else "No notes generated."
-        combined_summary = "\n\n".join(summary_parts) if summary_parts else "No summary generated."
         note_obj = Note(
             lecture_id=lecture.id,
             markdown_content=combined_notes,
-            summary_text=combined_summary,
+            summary_text="",
         )
         db.add(note_obj)
 

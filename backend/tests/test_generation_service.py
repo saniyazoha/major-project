@@ -139,12 +139,12 @@ def test_build_topic_segment_prompt_anti_hallucination_and_placeholder():
     assert "placeholder/sentinel" in prompt
 
 
-def test_build_topic_segment_prompt_requests_all_four_content_types():
-    """Verify prompt requests notes, summary, flashcards, quizzes, and glossary in one structured response."""
+def test_build_topic_segment_prompt_requests_content_without_summary():
+    """Verify prompt requests notes, flashcards, quizzes, and glossary without requesting summary."""
     prompt = build_topic_segment_prompt("Sample segment text.", segment_index=0, total_segments=1)
 
     assert "notes_markdown" in prompt
-    assert "summary_text" in prompt
+    assert "summary_text" not in prompt
     assert "flashcards" in prompt
     assert "quizzes" in prompt
     assert "glossary" in prompt
@@ -162,10 +162,9 @@ def test_build_topic_segment_prompt_glossary_quality_criteria():
 
 
 def test_parse_and_validate_generation_json_valid_success():
-    """Verify valid JSON matching expected schema parses successfully."""
+    """Verify valid JSON matching expected schema without summary_text parses successfully."""
     valid_json = json.dumps({
         "notes_markdown": "# CPU Registers\n- AX, BX, CX, DX",
-        "summary_text": "Overview of general purpose x86 registers.",
         "flashcards": [
             {"question": "What is the accumulator register?", "answer": "AX register"}
         ],
@@ -283,7 +282,8 @@ def test_successful_multi_segment_generation_and_state_transitions(generation_db
     notes = session.query(Note).filter(Note.lecture_id == lec.id).all()
     assert len(notes) == 1
     assert "Notes for segment 1" in notes[0].markdown_content
-    assert "Summary for segment 1" in notes[0].summary_text
+    # Generated summaries are retired; summary_text persists empty string to satisfy NOT NULL column
+    assert notes[0].summary_text == ""
 
     flashcards = session.query(Flashcard).filter(Flashcard.lecture_id == lec.id).all()
     assert len(flashcards) >= 2
@@ -467,3 +467,26 @@ def test_generation_blocked_when_lecture_status_is_draft_or_broadcast(generation
     assert lec.status == "broadcast"
     assert session.query(Note).filter(Note.lecture_id == lec.id).first().markdown_content == "# Existing Notes"
     assert session.query(Flashcard).filter(Flashcard.lecture_id == lec.id).count() == 1
+
+
+# =====================================================================
+# Unit 2 Summary Removal Verification Tests
+# =====================================================================
+
+def test_parse_and_validate_generation_json_does_not_require_summary():
+    """Verify validator accepts payloads completely lacking summary_text."""
+    payload = json.dumps({
+        "notes_markdown": "# Topic Notes",
+        "flashcards": [{"question": "Q?", "answer": "A"}],
+        "quizzes": [{"question": "Quiz?", "options": ["1", "2"], "correct_answer": "1"}],
+        "glossary": [{"term": "T", "definition": "D"}]
+    })
+    result = parse_and_validate_generation_json(payload)
+    assert result["notes_markdown"] == "# Topic Notes"
+    assert "summary_text" not in result
+
+
+def test_note_model_summary_text_defaults_to_empty_string():
+    """Verify Note model defaults summary_text to empty string, satisfying NOT NULL."""
+    note = Note(lecture_id=999, markdown_content="# Notes")
+    assert note.summary_text == ""

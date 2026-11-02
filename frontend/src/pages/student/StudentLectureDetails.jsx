@@ -156,17 +156,7 @@ function StudentLectureDetails() {
         addWrappedText(doc, text, 20, y);
       } else if (type === "notes") {
         const note = await apiClient.get(`/lectures/${lectureId}/notes`).catch(() => null);
-        y = addPdfTitle(doc, "Notes & Summary");
-        if (note?.summary_text) {
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(12);
-          doc.text("Summary:", 20, y);
-          y += 8;
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(10);
-          y = addWrappedText(doc, note.summary_text, 20, y);
-          y += 10;
-        }
+        y = addPdfTitle(doc, "Notes");
         if (note?.markdown_content) {
           doc.setFont("helvetica", "bold");
           doc.setFontSize(12);
@@ -175,8 +165,7 @@ function StudentLectureDetails() {
           doc.setFont("helvetica", "normal");
           doc.setFontSize(10);
           y = addWrappedText(doc, note.markdown_content, 20, y);
-        }
-        if (!note?.summary_text && !note?.markdown_content) {
+        } else {
           addWrappedText(doc, "No published notes are available.", 20, y);
         }
       } else if (type === "flashcards") {
@@ -240,22 +229,16 @@ function StudentLectureDetails() {
       const doc = new jsPDF();
       let y = addPdfTitle(doc, "Full Study Pack");
 
-      // Notes & Summary
-      if (note?.summary_text || note?.markdown_content) {
+      // Notes
+      if (note?.markdown_content) {
         doc.setFont("helvetica", "bold");
         doc.setFontSize(14);
-        doc.text("1. Notes & Summary", 20, y);
+        doc.text("1. Notes", 20, y);
         y += 8;
         doc.setFontSize(10);
         doc.setFont("helvetica", "normal");
-        if (note.summary_text) {
-          y = addWrappedText(doc, `SUMMARY:\n${note.summary_text}`, 20, y);
-          y += 6;
-        }
-        if (note.markdown_content) {
-          y = addWrappedText(doc, `DETAILED NOTES:\n${note.markdown_content}`, 20, y);
-          y += 6;
-        }
+        y = addWrappedText(doc, `DETAILED NOTES:\n${note.markdown_content}`, 20, y);
+        y += 6;
       }
 
       // Glossary
@@ -543,7 +526,7 @@ function StudentLectureDetails() {
             style={materialButtonStyle}
           >
             <FileText size={16} />
-            Notes & summary PDF
+            Notes PDF
           </button>
 
           <button
@@ -667,7 +650,7 @@ function StudentLectureDetails() {
               letterSpacing: "0.11em",
             }}
           >
-            Summary
+            Overview
           </p>
 
           <p

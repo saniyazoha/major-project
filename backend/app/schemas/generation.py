@@ -6,7 +6,7 @@ class NoteResponse(BaseModel):
     id: int
     lecture_id: int
     markdown_content: str
-    summary_text: str
+    summary_text: str = ""
     created_at: datetime
     updated_at: datetime
 

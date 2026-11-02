@@ -1641,7 +1641,7 @@ function FacultyLectureDetails() {
           </div>
           <h3 style={{ fontSize: 18, marginBottom: 8 }}>Loading Notes...</h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
-            Fetching lecture notes and summary...
+            Fetching lecture notes...
           </p>
         </div>
       );
