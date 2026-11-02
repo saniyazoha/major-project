@@ -14,3 +14,32 @@ from app.main import app
 @pytest.fixture
 def client():
     return TestClient(app)
+
+@pytest.fixture(autouse=True)
+def reset_generation_state_between_tests():
+    """Ensure circuit breaker, concurrency coordinator, and usage tracking
+    are clean before and after every test.
+    """
+    try:
+        from app.services.generation_service import (
+            default_circuit_breaker,
+            default_groq_coordinator,
+            default_usage_tracker,
+        )
+        default_circuit_breaker.reset()
+        default_groq_coordinator.reset()
+        default_usage_tracker.clear()
+    except ImportError:
+        pass
+    yield
+    try:
+        from app.services.generation_service import (
+            default_circuit_breaker,
+            default_groq_coordinator,
+            default_usage_tracker,
+        )
+        default_circuit_breaker.reset()
+        default_groq_coordinator.reset()
+        default_usage_tracker.clear()
+    except ImportError:
+        pass

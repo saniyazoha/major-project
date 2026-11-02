@@ -71,3 +71,30 @@ def test_secret_key_production_accepts_strong_secret():
     finally:
         os.environ.pop("ENVIRONMENT", None)
         os.environ.pop("SECRET_KEY", None)
+
+def test_llm_fallback_models_default():
+    """Verify default fallback models list contains approved models in order."""
+    settings = Settings()
+    assert settings.llm_fallback_models == [
+        "llama-3.3-70b-versatile",
+        "gpt-oss-120b",
+        "llama-3.1-8b-instant",
+    ]
+
+def test_llm_fallback_models_custom_env():
+    """Verify fallback models list parses custom comma-separated env var."""
+    os.environ["GROQ_LLM_MODELS_FALLBACK"] = "model-a, model-b , model-c"
+    try:
+        settings = Settings()
+        assert settings.llm_fallback_models == ["model-a", "model-b", "model-c"]
+    finally:
+        os.environ.pop("GROQ_LLM_MODELS_FALLBACK", None)
+
+def test_llm_fallback_models_empty_falls_back_to_primary():
+    """Verify empty fallback setting safely defaults to [GROQ_LLM_MODEL]."""
+    os.environ["GROQ_LLM_MODELS_FALLBACK"] = ""
+    try:
+        settings = Settings()
+        assert settings.llm_fallback_models == [settings.GROQ_LLM_MODEL]
+    finally:
+        os.environ.pop("GROQ_LLM_MODELS_FALLBACK", None)

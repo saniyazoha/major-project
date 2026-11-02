@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "whisper-large-v3"
     GROQ_LLM_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_LLM_MODELS_FALLBACK: str = "llama-3.3-70b-versatile,gpt-oss-120b,llama-3.1-8b-instant"
 
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
@@ -75,6 +76,16 @@ class Settings(BaseSettings):
                 cleaned.append(dev_origin)
 
         return cleaned or default_dev_origins
+
+    @property
+    def llm_fallback_models(self) -> list[str]:
+        raw = self.GROQ_LLM_MODELS_FALLBACK
+        if not raw:
+            return [self.GROQ_LLM_MODEL] if self.GROQ_LLM_MODEL else []
+        if isinstance(raw, list):
+            return [str(m).strip() for m in raw if str(m).strip()]
+        return [str(m).strip() for m in raw.split(",") if str(m).strip()]
+
 
     model_config = SettingsConfigDict(
         env_file=ENV_PATH,
