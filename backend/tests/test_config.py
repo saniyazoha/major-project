@@ -74,11 +74,11 @@ def test_secret_key_production_accepts_strong_secret():
 
 def test_llm_fallback_models_default():
     """Verify default fallback models list contains approved models in order."""
-    settings = Settings()
+    settings = Settings(_env_file=None)
+    assert settings.GROQ_LLM_MODEL == "openai/gpt-oss-120b"
     assert settings.llm_fallback_models == [
-        "llama-3.3-70b-versatile",
-        "gpt-oss-120b",
-        "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
     ]
 
 def test_llm_fallback_models_custom_env():

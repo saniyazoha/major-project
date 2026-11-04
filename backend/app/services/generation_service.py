@@ -144,6 +144,12 @@ def extract_usage(response: Any, default_model: str) -> Dict[str, Any]:
     return usage_info
 
 
+class CircuitState(str, Enum):
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
 class ModelCircuitBreaker:
     """Thread-safe per-model circuit breaker tracking availability,
     consecutive failures, cooldowns, and rate limits."""
@@ -164,16 +170,42 @@ class ModelCircuitBreaker:
         self._rate_limited_until: Dict[str, float] = {}
         self._daily_quota_details: Dict[str, Dict[str, Any]] = {}
         self._tripped_reasons: Dict[str, str] = {}
+        self._half_open_probes: set[str] = set()
 
-    def is_available(self, model: str) -> bool:
-        """Check if model is currently available (not in active cooldown or rate limit)."""
+    def get_state(self, model: str) -> CircuitState:
+        """Get the current circuit state for a model (CLOSED, OPEN, or HALF_OPEN)."""
         with self._lock:
             now = time.monotonic()
             if self._cooldown_until.get(model, 0.0) > now:
-                return False
+                return CircuitState.OPEN
             if self._rate_limited_until.get(model, 0.0) > now:
+                return CircuitState.OPEN
+            if self._consecutive_failures.get(model, 0) >= self._failure_threshold:
+                return CircuitState.HALF_OPEN
+            return CircuitState.CLOSED
+
+    def is_available(self, model: str, allow_half_open_probe: bool = True) -> bool:
+        """Check if model is currently available.
+        In HALF_OPEN state (cooldown expired after failures), permits a single canary probe."""
+        with self._lock:
+            state = self.get_state(model)
+            if state == CircuitState.CLOSED:
+                return True
+            if state == CircuitState.OPEN:
                 return False
+            # State is HALF_OPEN
+            if not allow_half_open_probe:
+                return False
+            if model in self._half_open_probes:
+                # Canary probe is already in flight on another thread
+                return False
+            self._half_open_probes.add(model)
             return True
+
+    def release_probe(self, model: str) -> None:
+        """Release half-open canary probe if an invocation aborted without recording success/failure."""
+        with self._lock:
+            self._half_open_probes.discard(model)
 
     def get_remaining_cooldown(self, model: str) -> float:
         """Get remaining cooldown duration in seconds (0.0 if available)."""
@@ -191,6 +223,7 @@ class ModelCircuitBreaker:
     def record_success(self, model: str) -> None:
         """Record successful invocation for model, resetting failure counter and cooldown."""
         with self._lock:
+            self._half_open_probes.discard(model)
             self._consecutive_failures[model] = 0
             self._cooldown_until[model] = 0.0
             self._rate_limited_until[model] = 0.0
@@ -206,6 +239,7 @@ class ModelCircuitBreaker:
     ) -> None:
         """Record transient or daily rate limit for a specific model."""
         with self._lock:
+            self._half_open_probes.discard(model)
             now = time.monotonic()
             target_time = now + max(0.0, delay_seconds)
             current_target = self._rate_limited_until.get(model, 0.0)
@@ -229,6 +263,7 @@ class ModelCircuitBreaker:
         Returns True if circuit breaker was tripped into cooldown.
         """
         with self._lock:
+            self._half_open_probes.discard(model)
             now = time.monotonic()
             msg = str(error).lower()
             status_code = getattr(error, "status_code", None)
@@ -271,12 +306,14 @@ class ModelCircuitBreaker:
         """Reset state for specified model or all models."""
         with self._lock:
             if model is not None:
+                self._half_open_probes.discard(model)
                 self._consecutive_failures[model] = 0
                 self._cooldown_until[model] = 0.0
                 self._rate_limited_until[model] = 0.0
                 self._daily_quota_details.pop(model, None)
                 self._tripped_reasons.pop(model, None)
             else:
+                self._half_open_probes.clear()
                 self._consecutive_failures.clear()
                 self._cooldown_until.clear()
                 self._rate_limited_until.clear()
@@ -1203,6 +1240,7 @@ def call_groq_llm_with_fallback(
         try:
             coord.check_daily_quota(model=cand_model)
         except DailyQuotaExceededError as dqe:
+            cb.release_probe(cand_model)
             logger.warning(
                 f"Fallback: skipping model '{cand_model}' due to coordinator daily quota: {str(dqe)}"
             )
@@ -1223,139 +1261,136 @@ def call_groq_llm_with_fallback(
         model_succeeded = False
         parsed_data = None
 
-        for model_attempt in range(1, max_retries_per_model + 1):
-            try:
-                # Build keyword arguments compatible with caller's signature
-                kwargs: Dict[str, Any] = {}
+        try:
+            for model_attempt in range(1, max_retries_per_model + 1):
                 try:
-                    sig = inspect.signature(caller)
-                    params = sig.parameters
-                    has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                    if "system_prompt" in params or has_var:
-                        kwargs["system_prompt"] = system_prompt
-                    if "model" in params or has_var:
-                        kwargs["model"] = cand_model
-                    if "max_retries" in params or has_var:
-                        kwargs["max_retries"] = max_retries_per_model
-                    if "initial_backoff" in params or has_var:
-                        kwargs["initial_backoff"] = initial_backoff
-                    if "max_wait_seconds" in params or has_var:
-                        kwargs["max_wait_seconds"] = max_wait_seconds
-                    if "sleeper" in params or has_var:
-                        kwargs["sleeper"] = sleeper
-                    if "coordinator" in params or has_var:
-                        kwargs["coordinator"] = coord
-                    if "return_usage" in params or has_var:
-                        kwargs["return_usage"] = True
-                except (ValueError, TypeError):
-                    pass
+                    # Build keyword arguments compatible with caller's signature
+                    kwargs: Dict[str, Any] = {}
+                    try:
+                        sig = inspect.signature(caller)
+                        params = sig.parameters
+                        has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                        if "system_prompt" in params or has_var:
+                            kwargs["system_prompt"] = system_prompt
+                        if "model" in params or has_var:
+                            kwargs["model"] = cand_model
+                        if "max_retries" in params or has_var:
+                            kwargs["max_retries"] = max_retries_per_model
+                        if "initial_backoff" in params or has_var:
+                            kwargs["initial_backoff"] = initial_backoff
+                        if "max_wait_seconds" in params or has_var:
+                            kwargs["max_wait_seconds"] = max_wait_seconds
+                        if "sleeper" in params or has_var:
+                            kwargs["sleeper"] = sleeper
+                        if "coordinator" in params or has_var:
+                            kwargs["coordinator"] = coord
+                        if "return_usage" in params or has_var:
+                            kwargs["return_usage"] = True
+                    except (ValueError, TypeError):
+                        pass
 
-                raw_res = caller(prompt, **kwargs)
+                    raw_res = caller(prompt, **kwargs)
 
-                if isinstance(raw_res, tuple) and len(raw_res) == 2:
-                    content, usage_info = raw_res
-                else:
-                    content = str(raw_res)
-                    usage_info = extract_usage(None, cand_model)
+                    if isinstance(raw_res, tuple) and len(raw_res) == 2:
+                        content, usage_info = raw_res
+                    else:
+                        content = str(raw_res)
+                        usage_info = extract_usage(None, cand_model)
 
-                # Schema validation if validator provided
-                if validate_fn is not None:
-                    parsed_data = validate_fn(content)
+                    # Schema validation if validator provided
+                    if validate_fn is not None:
+                        parsed_data = validate_fn(content)
 
-                model_succeeded = True
-                break
+                    model_succeeded = True
+                    break
 
-            except Exception as e:
-                # Check for permanent authentication or configuration error
-                status_code = getattr(e, "status_code", None)
-                msg = str(e).lower()
-                is_auth = (
-                    status_code in (401, 403)
-                    or "invalid_api_key" in msg
-                    or "authentication failed" in msg
-                    or "invalid api key" in msg
-                    or "permission_denied" in msg
-                )
-                if is_auth:
-                    logger.error(
-                        f"Permanent authentication error encountered with model '{cand_model}': {str(e)}"
+                except Exception as e:
+                    # Check for permanent authentication or configuration error
+                    status_code = getattr(e, "status_code", None)
+                    msg = str(e).lower()
+                    is_auth = (
+                        status_code in (401, 403)
+                        or "invalid_api_key" in msg
+                        or "authentication failed" in msg
+                        or "invalid api key" in msg
+                        or "permission_denied" in msg
                     )
-                    cb.record_failure(cand_model, e)
-                    raise NonRetryableGenerationError(
-                        f"Permanent AI provider authentication failure: {str(e)}"
-                    ) from e
+                    if is_auth:
+                        logger.error(
+                            f"Permanent authentication error encountered with model '{cand_model}': {str(e)}"
+                        )
+                        cb.record_failure(cand_model, e)
+                        raise NonRetryableGenerationError(
+                            f"Permanent AI provider authentication failure: {str(e)}"
+                        ) from e
 
-                # Model not found or unsupported on provider (HTTP 404, NotFoundError)
-                is_not_found = (
-                    status_code == 404
-                    or "not_found" in msg
-                    or "model not found" in msg
-                    or "does not exist" in msg
-                    or "decommissioned" in msg
-                )
-                if is_not_found:
-                    cb.record_failure(cand_model, e, cooldown_seconds=300.0)
-                    logger.warning(
-                        f"Candidate model '{cand_model}' not found / unavailable on Groq Cloud: {str(e)}. "
-                        f"Failing over to next model in fallback chain."
+                    # Model not found or unsupported on provider (HTTP 404, NotFoundError)
+                    is_not_found = (
+                        status_code == 404
+                        or "not_found" in msg
+                        or "model not found" in msg
+                        or "does not exist" in msg
+                        or "decommissioned" in msg
                     )
-                    attempted_errors.append((cand_model, f"Model not found: {str(e)}"))
-                    break  # Failover immediately, no retry on 404
-
-                # Daily Quota (TPD / RPD) error -> immediate failover
-                if isinstance(e, DailyQuotaExceededError):
-                    delay = getattr(e, "retry_delay_seconds", None) or 86400.0
-                    cb.record_rate_limit(cand_model, delay_seconds=delay, is_daily=True)
-                    logger.warning(
-                        f"Candidate model '{cand_model}' daily quota exhausted: {str(e)}. "
-                        f"Failing over to next model in fallback chain."
-                    )
-                    attempted_errors.append((cand_model, f"Daily quota: {str(e)}"))
-                    break  # Failover immediately
-
-                # Rate limit error (HTTP 429)
-                if is_rate_limit_error(e):
-                    limit_info = classify_rate_limit(e)
-                    is_daily = limit_info.get("is_daily")
-                    delay = limit_info.get("retry_delay")
-                    if is_daily or (delay is not None and delay > MAX_TRANSIENT_RETRY_WAIT_SECONDS):
-                        cb.record_rate_limit(cand_model, delay_seconds=delay or 86400.0, is_daily=True, details=limit_info)
+                    if is_not_found:
+                        cb.record_failure(cand_model, e, cooldown_seconds=300.0)
                         logger.warning(
-                            f"Candidate model '{cand_model}' daily quota reached: {str(e)}. "
-                            f"Failing over to next candidate model."
+                            f"Candidate model '{cand_model}' not found / unavailable on Groq Cloud: {str(e)}. "
+                            f"Failing over to next model in fallback chain."
+                        )
+                        attempted_errors.append((cand_model, f"Model not found: {str(e)}"))
+                        break  # Failover immediately, no retry on 404
+
+                    # Daily Quota (TPD / RPD) error -> immediate failover
+                    if isinstance(e, DailyQuotaExceededError):
+                        delay = getattr(e, "retry_delay_seconds", None) or 86400.0
+                        cb.record_rate_limit(cand_model, delay_seconds=delay, is_daily=True)
+                        logger.warning(
+                            f"Candidate model '{cand_model}' daily quota exhausted: {str(e)}. "
+                            f"Failing over to next model in fallback chain."
                         )
                         attempted_errors.append((cand_model, f"Daily quota: {str(e)}"))
-                        break
+                        break  # Failover immediately
 
-                    # Transient TPM rate limit: bounded retry on same model
-                    if model_attempt < max_retries_per_model:
-                        wait_time = compute_backoff_delay(
-                            attempt=model_attempt,
-                            retry_delay=delay,
-                            initial_backoff=initial_backoff,
-                            max_wait=max_wait_seconds,
-                        )
-                        logger.info(
-                            f"Model '{cand_model}' TPM rate limit on attempt {model_attempt}/{max_retries_per_model}. "
-                            f"Waiting {wait_time:.2f}s before retry..."
-                        )
-                        sleeper(wait_time)
-                        continue
-                    else:
-                        cb.record_rate_limit(cand_model, delay_seconds=delay or 60.0, is_daily=False, details=limit_info)
-                        logger.warning(
-                            f"Candidate model '{cand_model}' rate limit retries exhausted: {str(e)}. "
-                            f"Failing over to next candidate model."
-                        )
-                        attempted_errors.append((cand_model, f"Rate limit exhausted: {str(e)}"))
-                        break
+                    # Rate limit error (HTTP 429)
+                    if is_rate_limit_error(e):
+                        limit_info = classify_rate_limit(e)
+                        is_daily = limit_info.get("is_daily")
+                        delay = limit_info.get("retry_delay")
+                        if is_daily or (delay is not None and delay > MAX_TRANSIENT_RETRY_WAIT_SECONDS):
+                            cb.record_rate_limit(cand_model, delay_seconds=delay or 86400.0, is_daily=True, details=limit_info)
+                            logger.warning(
+                                f"Candidate model '{cand_model}' daily quota reached: {str(e)}. "
+                                f"Failing over to next candidate model."
+                            )
+                            attempted_errors.append((cand_model, f"Daily quota: {str(e)}"))
+                            break
 
-                # Server-side JSON validation failure or client-side GenerationParseError
-                if is_json_validation_error(e) or isinstance(e, (GroqJsonValidationError, GenerationParseError)):
-                    if model_attempt < max_retries_per_model:
-                        sleeper(1.0)
-                        continue
-                    else:
+                        # Transient TPM rate limit: bounded retry on same model
+                        if model_attempt < max_retries_per_model:
+                            wait_time = compute_backoff_delay(
+                                attempt=model_attempt,
+                                retry_delay=delay,
+                                initial_backoff=initial_backoff,
+                                max_wait=max_wait_seconds,
+                            )
+                            logger.info(
+                                f"Model '{cand_model}' TPM rate limit on attempt {model_attempt}/{max_retries_per_model}. "
+                                f"Waiting {wait_time:.2f}s before retry..."
+                            )
+                            sleeper(wait_time)
+                            continue
+                        else:
+                            cb.record_rate_limit(cand_model, delay_seconds=delay or 60.0, is_daily=False, details=limit_info)
+                            logger.warning(
+                                f"Candidate model '{cand_model}' rate limit retries exhausted: {str(e)}. "
+                                f"Failing over to next candidate model."
+                            )
+                            attempted_errors.append((cand_model, f"Rate limit exhausted: {str(e)}"))
+                            break
+
+                    # Server-side JSON validation failure or client-side GenerationParseError
+                    if is_json_validation_error(e) or isinstance(e, (GroqJsonValidationError, GenerationParseError)):
                         cb.record_failure(cand_model, e)
                         logger.warning(
                             f"Candidate model '{cand_model}' JSON validation failed: {str(e)}. "
@@ -1364,24 +1399,27 @@ def call_groq_llm_with_fallback(
                         attempted_errors.append((cand_model, f"JSON validation failure: {str(e)}"))
                         break
 
-                # Other transient errors
-                if model_attempt < max_retries_per_model:
-                    wait_time = compute_backoff_delay(
-                        attempt=model_attempt,
-                        retry_delay=None,
-                        initial_backoff=initial_backoff,
-                        max_wait=max_wait_seconds,
-                    )
-                    sleeper(wait_time)
-                    continue
-                else:
-                    cb.record_failure(cand_model, e)
-                    logger.warning(
-                        f"Candidate model '{cand_model}' retries exhausted: {str(e)}. "
-                        f"Failing over to next candidate model."
-                    )
-                    attempted_errors.append((cand_model, str(e)))
-                    break
+                    # Other transient errors
+                    if model_attempt < max_retries_per_model:
+                        wait_time = compute_backoff_delay(
+                            attempt=model_attempt,
+                            retry_delay=None,
+                            initial_backoff=initial_backoff,
+                            max_wait=max_wait_seconds,
+                        )
+                        sleeper(wait_time)
+                        continue
+                    else:
+                        cb.record_failure(cand_model, e)
+                        logger.warning(
+                            f"Candidate model '{cand_model}' retries exhausted: {str(e)}. "
+                            f"Failing over to next candidate model."
+                        )
+                        attempted_errors.append((cand_model, str(e)))
+                        break
+        finally:
+            if not model_succeeded:
+                cb.release_probe(cand_model)
 
         if model_succeeded:
             cb.record_success(cand_model)

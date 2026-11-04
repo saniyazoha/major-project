@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     # Groq ASR & LLM Settings
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "whisper-large-v3"
-    GROQ_LLM_MODEL: str = "llama-3.3-70b-versatile"
-    GROQ_LLM_MODELS_FALLBACK: str = "llama-3.3-70b-versatile,gpt-oss-120b,llama-3.1-8b-instant"
+    GROQ_LLM_MODEL: str = "openai/gpt-oss-120b"
+    GROQ_LLM_MODELS_FALLBACK: str = "openai/gpt-oss-120b,openai/gpt-oss-20b"
 
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
