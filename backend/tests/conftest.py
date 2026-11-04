@@ -17,18 +17,22 @@ def client():
 
 @pytest.fixture(autouse=True)
 def reset_generation_state_between_tests():
-    """Ensure circuit breaker, concurrency coordinator, and usage tracking
-    are clean before and after every test.
+    """Ensure circuit breaker, concurrency coordinator, usage tracking,
+    Ask AI coordinator, and student question limiter are clean before and after every test.
     """
     try:
         from app.services.generation_service import (
             default_circuit_breaker,
             default_groq_coordinator,
             default_usage_tracker,
+            default_ask_ai_coordinator,
+            default_student_limiter,
         )
         default_circuit_breaker.reset()
         default_groq_coordinator.reset()
         default_usage_tracker.clear()
+        default_ask_ai_coordinator.reset()
+        default_student_limiter.reset()
     except ImportError:
         pass
     yield
@@ -37,9 +41,13 @@ def reset_generation_state_between_tests():
             default_circuit_breaker,
             default_groq_coordinator,
             default_usage_tracker,
+            default_ask_ai_coordinator,
+            default_student_limiter,
         )
         default_circuit_breaker.reset()
         default_groq_coordinator.reset()
         default_usage_tracker.clear()
+        default_ask_ai_coordinator.reset()
+        default_student_limiter.reset()
     except ImportError:
         pass

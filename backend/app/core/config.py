@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "whisper-large-v3"
     GROQ_LLM_MODEL: str = "openai/gpt-oss-120b"
     GROQ_LLM_MODELS_FALLBACK: str = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+    GROQ_ASK_AI_MODEL: str = "openai/gpt-oss-20b"
+    ASK_AI_DAILY_STUDENT_LIMIT: int = 15
 
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")

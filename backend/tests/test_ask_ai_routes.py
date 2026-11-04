@@ -16,7 +16,9 @@ from app.models.batch import Batch
 from app.models.enrollment import Enrollment
 from app.models.lecture import Lecture
 from app.models.transcript import Transcript
+from datetime import datetime, timezone
 from app.core import security
+from app.core.config import settings
 from app.services.generation_service import GenerationError
 
 
@@ -527,3 +529,247 @@ def test_ask_ai_sanitized_500_error_hides_sensitive_traceback(ask_ai_setup):
     assert "LLM generation failed" in detail
     assert "secret_groq_api_key_abc123" not in detail
     assert "api.groq.com" not in detail
+
+
+# ============================================================================
+# Unit 4 Tests: Model Isolation, Question Limits, and Retrieved-Context Grounding
+# ============================================================================
+
+def test_ask_ai_uses_separate_model_configuration(ask_ai_setup, monkeypatch):
+    """Verify Ask AI requests use GROQ_ASK_AI_MODEL, isolated from GROQ_LLM_MODEL."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    monkeypatch.setattr(settings, "GROQ_LLM_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.setattr(settings, "GROQ_ASK_AI_MODEL", "openai/gpt-oss-20b")
+
+    mock_llm = MagicMock(return_value=json.dumps({"answer": "Isolated model answer."}))
+
+    with patch("app.services.generation_service.call_groq_llm", mock_llm):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "What is round robin?"},
+            headers=headers,
+        )
+
+    assert res.status_code == 200
+    mock_llm.assert_called_once()
+    called_model = mock_llm.call_args[1].get("model")
+    assert called_model == "openai/gpt-oss-20b"
+    assert called_model != settings.GROQ_LLM_MODEL
+
+
+def test_ask_ai_does_not_consume_or_block_lecture_generation_quota(ask_ai_setup):
+    """Verify Ask AI functions even when lecture generation coordinator has exhausted daily quota."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    from app.services.generation_service import default_groq_coordinator
+    # Simulate lecture generation daily quota exhausted
+    default_groq_coordinator.record_daily_quota_exhaustion(delay_seconds=3600.0, model=settings.GROQ_LLM_MODEL)
+
+    mock_llm = MagicMock(return_value=json.dumps({"answer": "Answer during generation quota lockout."}))
+
+    with patch("app.services.generation_service.call_groq_llm", mock_llm):
+        res = client.post(
+            f"/lectures/{lec_id}/ask-ai",
+            json={"question": "Explain round robin"},
+            headers=headers,
+        )
+
+    # Ask AI succeeds because its coordinator is completely isolated!
+    assert res.status_code == 200
+    assert res.json()["answer"] == "Answer during generation quota lockout."
+
+
+def test_ask_ai_retrieved_chunks_used_instead_of_full_transcript(ask_ai_setup):
+    """Verify relevant NoteEmbedding chunks are retrieved and passed into prompt instead of entire text."""
+    client = ask_ai_setup["client"]
+    session = ask_ai_setup["session"]
+    lec_broadcast = ask_ai_setup["lecture_broadcast"]
+    headers = ask_ai_setup["headers_enrolled"]
+
+    # Seed 2 distinct NoteEmbedding chunks
+    from app.models.note_embedding import NoteEmbedding
+    chunk1 = NoteEmbedding(
+        lecture_id=lec_broadcast.id,
+        subject_id=lec_broadcast.subject_id,
+        chunk_text="CHUNK_A_ROUND_ROBIN: Round robin allocates CPU time slices in a circular queue.",
+        embedding=[0.9] * 384,
+    )
+    chunk2 = NoteEmbedding(
+        lecture_id=lec_broadcast.id,
+        subject_id=lec_broadcast.subject_id,
+        chunk_text="CHUNK_B_PAGE_REPLACEMENT: LRU replaces the page that has not been used for the longest period.",
+        embedding=[-0.9] * 384,
+    )
+    session.add_all([chunk1, chunk2])
+    session.commit()
+
+    mock_llm = MagicMock(return_value=json.dumps({"answer": "Answer from chunk A."}))
+
+    # Mock query embedding so it matches chunk 1 highly
+    with patch("app.services.embedding_service.generate_query_embedding", return_value=[0.9] * 384):
+        with patch("app.services.generation_service.call_groq_llm", mock_llm):
+            res = client.post(
+                f"/lectures/{lec_broadcast.id}/ask-ai",
+                json={"question": "Tell me about circular queues in round robin"},
+                headers=headers,
+            )
+
+    assert res.status_code == 200
+    mock_llm.assert_called_once()
+    prompt_used = mock_llm.call_args[0][0]
+    assert "CHUNK_A_ROUND_ROBIN" in prompt_used
+    assert "CHUNK_B_PAGE_REPLACEMENT" not in prompt_used
+
+
+def test_ask_ai_no_relevant_context_returns_clear_response(ask_ai_setup):
+    """Verify Ask AI returns a clear message when no lecture context is relevant and avoids calling LLM."""
+    client = ask_ai_setup["client"]
+    session = ask_ai_setup["session"]
+    lec_broadcast = ask_ai_setup["lecture_broadcast"]
+    headers = ask_ai_setup["headers_enrolled"]
+
+    # Seed NoteEmbedding chunks that have zero similarity
+    from app.models.note_embedding import NoteEmbedding
+    chunk1 = NoteEmbedding(
+        lecture_id=lec_broadcast.id,
+        subject_id=lec_broadcast.subject_id,
+        chunk_text="B-Tree indices in database systems.",
+        embedding=[0.1] * 384,
+    )
+    session.add(chunk1)
+    session.commit()
+
+    mock_llm = MagicMock()
+
+    # Query embedding is completely orthogonal / negative similarity
+    with patch("app.services.embedding_service.generate_query_embedding", return_value=[-0.9] * 384):
+        with patch("app.services.generation_service.call_groq_llm", mock_llm):
+            res = client.post(
+                f"/lectures/{lec_broadcast.id}/ask-ai",
+                json={"question": "What is photosynthesis in biology?"},
+                headers=headers,
+            )
+
+    assert res.status_code == 200
+    data = res.json()
+    assert "does not contain enough relevant information" in data["answer"]
+    # LLM was never called, saving tokens!
+    mock_llm.assert_not_called()
+
+
+def test_ask_ai_daily_question_limit_enforced_and_response_headers(ask_ai_setup, monkeypatch):
+    """Verify daily question limit per student is enforced and returns HTTP 429 once reached."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    from app.services.generation_service import default_student_limiter
+    default_student_limiter.reset()
+
+    # Set limit to 2 questions
+    monkeypatch.setattr(settings, "ASK_AI_DAILY_STUDENT_LIMIT", 2)
+
+    mock_llm = MagicMock(return_value=json.dumps({"answer": "Valid answer."}))
+
+    with patch("app.services.generation_service.call_groq_llm", mock_llm):
+        # Request 1: Success (1 used, 1 remaining)
+        res1 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "Q1"}, headers=headers)
+        assert res1.status_code == 200
+        assert res1.json()["remaining_questions"] == 1
+        assert res1.json()["daily_limit"] == 2
+
+        # Request 2: Success (2 used, 0 remaining)
+        res2 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "Q2"}, headers=headers)
+        assert res2.status_code == 200
+        assert res2.json()["remaining_questions"] == 0
+        assert res2.json()["daily_limit"] == 2
+
+        # Request 3: Limit reached -> HTTP 429
+        res3 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "Q3"}, headers=headers)
+        assert res3.status_code == 429
+        detail = res3.json()["detail"]
+        assert "Daily question limit of 2 questions reached" in detail
+        assert "00:00 UTC" in detail
+
+
+def test_ask_ai_student_quota_isolation(ask_ai_setup, monkeypatch):
+    """Verify student A exhausting their question limit does not block student B."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers_a = ask_ai_setup["headers_enrolled"]
+    stu_b = ask_ai_setup["student_not_enrolled"]
+    session = ask_ai_setup["session"]
+
+    # Enroll student B so they have legitimate access
+    from app.models.enrollment import Enrollment
+    session.add(Enrollment(batch_id=ask_ai_setup["lecture_broadcast"].batch_id, student_id=stu_b.id))
+    session.commit()
+
+    token_b = security.create_access_token({"sub": str(stu_b.id), "username": "charles", "role": "student"})
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    from app.services.generation_service import default_student_limiter
+    default_student_limiter.reset()
+
+    # Limit of 1 question
+    monkeypatch.setattr(settings, "ASK_AI_DAILY_STUDENT_LIMIT", 1)
+
+    mock_llm = MagicMock(return_value=json.dumps({"answer": "Answer"}))
+
+    with patch("app.services.generation_service.call_groq_llm", mock_llm):
+        # Student A uses their 1 question
+        res_a1 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "QA1"}, headers=headers_a)
+        assert res_a1.status_code == 200
+
+        # Student A is now blocked
+        res_a2 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "QA2"}, headers=headers_a)
+        assert res_a2.status_code == 429
+
+        # Student B asks their question -> SUCCEEDS!
+        res_b1 = client.post(f"/lectures/{lec_id}/ask-ai", json={"question": "QB1"}, headers=headers_b)
+        assert res_b1.status_code == 200
+        assert res_b1.json()["remaining_questions"] == 0
+
+
+def test_ask_ai_daily_reset_behavior():
+    """Verify question limiter resets when UTC day rolls over."""
+    from datetime import datetime, timezone
+    from app.services.generation_service import StudentDailyQuestionLimiter
+    limiter = StudentDailyQuestionLimiter(default_limit=2)
+
+    day1 = datetime(2026, 11, 4, 10, 0, 0, tzinfo=timezone.utc)
+    day2 = datetime(2026, 11, 5, 0, 1, 0, tzinfo=timezone.utc)
+
+    # Exhaust day 1
+    limiter.check_and_increment(student_id=101, limit=2, now_utc=day1)
+    limiter.check_and_increment(student_id=101, limit=2, now_utc=day1)
+
+    # Reached limit on day 1
+    used, remaining, limit = limiter.get_usage(student_id=101, limit=2, now_utc=day1)
+    assert used == 2
+    assert remaining == 0
+
+    # On day 2, counter has reset to 0
+    used_day2, remaining_day2, limit_day2 = limiter.get_usage(student_id=101, limit=2, now_utc=day2)
+    assert used_day2 == 0
+    assert remaining_day2 == 2
+
+
+def test_ask_ai_quota_get_endpoint(ask_ai_setup):
+    """Verify GET /lectures/{lecture_id}/ask-ai/quota returns student's current usage status."""
+    client = ask_ai_setup["client"]
+    lec_id = ask_ai_setup["lecture_broadcast"].id
+    headers = ask_ai_setup["headers_enrolled"]
+
+    res = client.get(f"/lectures/{lec_id}/ask-ai/quota", headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert "remaining_questions" in data
+    assert "daily_limit" in data
+    assert "used_today" in data
+    assert data["resets_at"] == "00:00 UTC"

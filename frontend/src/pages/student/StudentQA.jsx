@@ -47,6 +47,12 @@ export default function StudentQA() {
 
   const [aiMessages, setAiMessages] = useState([]);
   const [aiQuestion, setAiQuestion] = useState("");
+  const [aiQuota, setAiQuota] = useState({
+    remaining: null,
+    limit: null,
+    usedToday: null,
+    resetsAt: "00:00 UTC",
+  });
   const [doubtQuestion, setDoubtQuestion] = useState("");
 
   const [loading, setLoading] = useState(true);
@@ -97,13 +103,22 @@ export default function StudentQA() {
       setError(null);
       setErrorStatus(null);
 
-      const [lecData, doubtsDataRes] = await Promise.all([
+      const [lecData, doubtsDataRes, quotaRes] = await Promise.all([
         apiClient.get(`/lectures/${lectureId}`),
         apiClient.get(`/lectures/${lectureId}/doubts`),
+        apiClient.get(`/lectures/${lectureId}/ask-ai/quota`).catch(() => null),
       ]);
 
       setLecture(lecData);
       setDoubts(Array.isArray(doubtsDataRes) ? doubtsDataRes : []);
+      if (quotaRes) {
+        setAiQuota({
+          remaining: quotaRes.remaining_questions,
+          limit: quotaRes.daily_limit,
+          usedToday: quotaRes.used_today,
+          resetsAt: quotaRes.resets_at || "00:00 UTC",
+        });
+      }
     } catch (err) {
       console.error("Failed to load lecture or doubts for QA:", err);
       setErrorStatus(err?.status || 500);
@@ -240,11 +255,24 @@ export default function StudentQA() {
         return;
       }
 
+      if (typeof response.remaining_questions === "number") {
+        setAiQuota((prev) => ({
+          ...prev,
+          remaining: response.remaining_questions,
+          limit: response.daily_limit ?? prev.limit,
+        }));
+      }
+
+      const isNoContext =
+        typeof response.answer === "string" &&
+        response.answer.includes("does not contain enough relevant information");
+
       const aiAnswerMessage = {
         id: `ai-${Date.now()}`,
         type: "ai",
         text: response.answer,
-        referenced: true,
+        referenced: !isNoContext,
+        isNoContext: isNoContext,
         timestamp: new Date().toISOString(),
       };
 
@@ -261,7 +289,15 @@ export default function StudentQA() {
       console.error("Ask AI failed:", err);
       let errorText = "Failed to get AI answer. Please try again.";
 
-      if (err?.status === 409) {
+      if (err?.status === 429) {
+        setAiQuota((prev) => ({
+          ...prev,
+          remaining: 0,
+        }));
+        errorText =
+          err?.message ||
+          "You have reached your daily limit of questions for today. Your question quota will reset at 00:00 UTC.";
+      } else if (err?.status === 409) {
         const msg = (err?.message || "").toLowerCase();
         if (msg.includes("empty") || msg.includes("unavailable")) {
           errorText =
@@ -884,21 +920,49 @@ export default function StudentQA() {
               </div>
             </div>
 
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                padding: "4px 9px",
-                borderRadius: 6,
-                background: "#e0e7ff",
-                color: "#3730a3",
-                fontSize: 11,
-                fontWeight: 600,
-              }}
-            >
-              <Sparkles size={12} />
-              <span>Grounded Answers</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {aiQuota.remaining !== null && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 10px",
+                    borderRadius: 6,
+                    background:
+                      aiQuota.remaining === 0 ? "#fef2f2" : "#f0fdf4",
+                    border:
+                      aiQuota.remaining === 0
+                        ? "1px solid #fecaca"
+                        : "1px solid #bbf7d0",
+                    color: aiQuota.remaining === 0 ? "#b91c1c" : "#15803d",
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  <Clock size={12} />
+                  <span>
+                    {aiQuota.remaining} / {aiQuota.limit} questions left today
+                  </span>
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  padding: "4px 9px",
+                  borderRadius: 6,
+                  background: "#e0e7ff",
+                  color: "#3730a3",
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                <Sparkles size={12} />
+                <span>Grounded Answers</span>
+              </div>
             </div>
           </div>
 
@@ -1027,7 +1091,24 @@ export default function StudentQA() {
                       {message.text}
                     </p>
 
-                    {message.referenced && (
+                    {message.isNoContext ? (
+                      <div
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          marginTop: 10,
+                          paddingTop: 8,
+                          borderTop: "1px solid #edf2f7",
+                          color: "#d97706",
+                          fontSize: 11,
+                          fontWeight: 500,
+                        }}
+                      >
+                        <HelpCircle size={12} />
+                        <span>No matching lecture context found</span>
+                      </div>
+                    ) : message.referenced ? (
                       <div
                         style={{
                           display: "inline-flex",
@@ -1041,9 +1122,9 @@ export default function StudentQA() {
                         }}
                       >
                         <Sparkles size={12} color="#6366f1" />
-                        <span>Referenced from this lecture transcript</span>
+                        <span>Referenced from retrieved lecture context</span>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 )}
               </div>
@@ -1075,6 +1156,30 @@ export default function StudentQA() {
             )}
           </div>
 
+          {/* Daily Limit Warning Banner */}
+          {aiQuota.remaining === 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                marginTop: 16,
+                padding: "12px 16px",
+                borderRadius: 10,
+                background: "#fffbeb",
+                border: "1px solid #fde68a",
+                color: "#92400e",
+                fontSize: 13,
+                lineHeight: 1.5,
+              }}
+            >
+              <AlertCircle size={18} style={{ flexShrink: 0, color: "#d97706" }} />
+              <div>
+                <strong>Daily question limit reached:</strong> You have reached your limit of {aiQuota.limit || 15} AI questions for today. Your quota resets at {aiQuota.resetsAt || "00:00 UTC"}. You can still submit questions directly to your lecturer via the &quot;Ask Course Lecturer&quot; tab above!
+              </div>
+            </div>
+          )}
+
           {/* AI Input Form */}
           <form
             onSubmit={askAI}
@@ -1082,7 +1187,7 @@ export default function StudentQA() {
               display: "flex",
               alignItems: "center",
               gap: 10,
-              marginTop: 20,
+              marginTop: 16,
               paddingTop: 16,
               borderTop: "1px solid #e2e8f0",
             }}
@@ -1090,9 +1195,13 @@ export default function StudentQA() {
             <input
               type="text"
               value={aiQuestion}
-              disabled={isAiLoading}
+              disabled={isAiLoading || aiQuota.remaining === 0}
               onChange={(e) => setAiQuestion(e.target.value)}
-              placeholder="Ask LectaAI anything about this lecture's concepts or transcript..."
+              placeholder={
+                aiQuota.remaining === 0
+                  ? "Daily question limit reached (resets at 00:00 UTC). Ask lecturer above instead."
+                  : "Ask LectaAI anything about this lecture's concepts or transcript..."
+              }
               aria-label="Ask AI about this lecture"
               style={{
                 flex: 1,
@@ -1102,15 +1211,18 @@ export default function StudentQA() {
                 borderRadius: 10,
                 outline: "none",
                 color: "#1e293b",
-                background: "#ffffff",
+                background: aiQuota.remaining === 0 ? "#f8fafc" : "#ffffff",
                 fontSize: 14,
                 boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
+                cursor: aiQuota.remaining === 0 ? "not-allowed" : "text",
               }}
             />
 
             <button
               type="submit"
-              disabled={!aiQuestion.trim() || isAiLoading}
+              disabled={
+                !aiQuestion.trim() || isAiLoading || aiQuota.remaining === 0
+              }
               style={{
                 minWidth: 100,
                 minHeight: 46,
@@ -1126,10 +1238,17 @@ export default function StudentQA() {
                 justifyContent: "center",
                 gap: 7,
                 cursor:
-                  aiQuestion.trim() && !isAiLoading
+                  aiQuestion.trim() &&
+                  !isAiLoading &&
+                  aiQuota.remaining !== 0
                     ? "pointer"
                     : "not-allowed",
-                opacity: aiQuestion.trim() && !isAiLoading ? 1 : 0.6,
+                opacity:
+                  aiQuestion.trim() &&
+                  !isAiLoading &&
+                  aiQuota.remaining !== 0
+                    ? 1
+                    : 0.6,
                 boxShadow: "0 2px 6px rgba(79, 70, 229, 0.25)",
                 transition: "all 0.15s ease",
               }}

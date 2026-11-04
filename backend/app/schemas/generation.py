@@ -1,3 +1,4 @@
+from typing import Optional
 from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 
@@ -51,3 +52,12 @@ class AskAIRequest(BaseModel):
 
 class AskAIResponse(BaseModel):
     answer: str
+    remaining_questions: Optional[int] = None
+    daily_limit: Optional[int] = None
+
+
+class AskAIQuotaResponse(BaseModel):
+    remaining_questions: int
+    daily_limit: int
+    used_today: int
+    resets_at: str = "00:00 UTC"

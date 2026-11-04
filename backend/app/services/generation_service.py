@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime, timezone
 from enum import Enum
 import inspect
 import json
@@ -20,6 +21,7 @@ from app.services import (
     transcription_service,
     subject_glossary_service,
     search_service,
+    embedding_service,
     concept_extraction_service,
 )
 from app.core.config import settings
@@ -84,6 +86,14 @@ class GroqJsonValidationError(GenerationError):
     def __init__(self, message: str, failed_generation: Optional[str] = None):
         super().__init__(message)
         self.failed_generation = failed_generation
+
+
+class QuestionLimitExceededError(GenerationError):
+    """Custom exception raised when student daily Ask AI question limit is reached."""
+    def __init__(self, message: str, limit: int, remaining: int = 0):
+        super().__init__(message)
+        self.limit = limit
+        self.remaining = remaining
 
 
 class RateLimitScope(str, Enum):
@@ -793,6 +803,74 @@ class GroqConcurrencyCoordinator:
 
 
 default_groq_coordinator = GroqConcurrencyCoordinator(min_interval_seconds=1.0)
+default_ask_ai_coordinator = GroqConcurrencyCoordinator(min_interval_seconds=0.2)
+
+
+class StudentDailyQuestionLimiter:
+    """Thread-safe per-student daily question rate limiter resetting daily at 00:00:00 UTC."""
+
+    def __init__(self, default_limit: int = 15):
+        self._lock = threading.RLock()
+        self._default_limit = default_limit
+        self._usage_counts: Dict[str, int] = {}  # key: f"{student_id}:{utc_date_str}"
+
+    def _get_bucket_key(self, student_id: int, now_utc: Optional[datetime] = None) -> str:
+        dt = now_utc if now_utc is not None else datetime.now(timezone.utc)
+        return f"{student_id}:{dt.strftime('%Y-%m-%d')}"
+
+    def get_usage(
+        self,
+        student_id: int,
+        limit: Optional[int] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Tuple[int, int, int]:
+        """Return (used_count, remaining_count, effective_limit)."""
+        eff_limit = limit if limit is not None else getattr(settings, "ASK_AI_DAILY_STUDENT_LIMIT", self._default_limit)
+        key = self._get_bucket_key(student_id, now_utc)
+        with self._lock:
+            used = self._usage_counts.get(key, 0)
+            remaining = max(0, eff_limit - used)
+            return used, remaining, eff_limit
+
+    def check_and_increment(
+        self,
+        student_id: int,
+        limit: Optional[int] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Tuple[int, int, int]:
+        """Atomically check quota and increment question counter.
+        Raises QuestionLimitExceededError if limit has been reached.
+        Returns (new_used, remaining, effective_limit).
+        """
+        eff_limit = limit if limit is not None else getattr(settings, "ASK_AI_DAILY_STUDENT_LIMIT", self._default_limit)
+        key = self._get_bucket_key(student_id, now_utc)
+        with self._lock:
+            used = self._usage_counts.get(key, 0)
+            if used >= eff_limit:
+                raise QuestionLimitExceededError(
+                    f"Daily question limit of {eff_limit} questions reached for today. "
+                    f"Your question quota will reset at 00:00 UTC.",
+                    limit=eff_limit,
+                    remaining=0,
+                )
+            new_used = used + 1
+            self._usage_counts[key] = new_used
+            remaining = max(0, eff_limit - new_used)
+            return new_used, remaining, eff_limit
+
+    def reset(self, student_id: Optional[int] = None) -> None:
+        """Reset counts for testing or administrative reset."""
+        with self._lock:
+            if student_id is not None:
+                prefix = f"{student_id}:"
+                keys_to_del = [k for k in self._usage_counts if k.startswith(prefix)]
+                for k in keys_to_del:
+                    del self._usage_counts[k]
+            else:
+                self._usage_counts.clear()
+
+
+default_student_limiter = StudentDailyQuestionLimiter(default_limit=getattr(settings, "ASK_AI_DAILY_STUDENT_LIMIT", 15))
 
 
 def _invoke_groq_llm(llm_func: Callable, prompt: str, sleeper: Callable[[float], None]) -> str:
@@ -1470,19 +1548,178 @@ MANDATORY INSTRUCTIONS & GROUNDING RULES:
 """
 
 
-def ask_ai_about_lecture(transcript: Transcript, question: str) -> str:
-    """Ground student question against lecture transcript and query Groq LLM."""
+def retrieve_relevant_lecture_chunks(
+    db: Session,
+    lecture_id: int,
+    question: str,
+    max_chunks: int = 3,
+    min_similarity: float = 0.20,
+    transcript: Optional[Transcript] = None,
+) -> List[str]:
+    """Retrieve relevant chunks of content specifically for this lecture and question.
+    Searches NoteEmbedding records if present, otherwise segments and scores transcript chunks.
+    Guarantees isolation: only chunks belonging to this lecture_id are queried.
+    """
+    cleaned_q = question.strip()
+    if not cleaned_q:
+        return []
+
+    # 1. Query NoteEmbedding records strictly for this lecture_id
+    note_records = (
+        db.query(NoteEmbedding)
+        .filter(NoteEmbedding.lecture_id == lecture_id)
+        .all()
+    )
+
+    if note_records:
+        try:
+            query_vec = embedding_service.generate_query_embedding(cleaned_q)
+            scored: List[Tuple[float, str]] = []
+            for rec in note_records:
+                score = search_service.cosine_similarity(query_vec, rec.embedding)
+                scored.append((score, rec.chunk_text))
+
+            scored.sort(key=lambda x: x[0], reverse=True)
+            relevant = [chunk for score, chunk in scored if score >= min_similarity]
+            return relevant[:max_chunks]
+        except Exception as e:
+            logger.warning(f"Semantic search on NoteEmbedding failed for lecture {lecture_id}: {str(e)}")
+            return []
+
+    # 2. Fallback: chunk and score transcript if NoteEmbedding not found
+    if transcript is None:
+        transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
+
+    if not transcript:
+        return []
+
+    source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
+    if not source_text or not source_text.strip():
+        return []
+
+    source_text = source_text.strip()
+
+    # If transcript is already concise (<= 1500 chars), treat as the single concise lecture chunk
+    if len(source_text) <= 1500:
+        return [source_text]
+
+    # If transcript is longer, segment by paragraphs or chunks
+    paragraphs = [p.strip() for p in source_text.split("\n\n") if p.strip()]
+    chunks: List[str] = []
+    curr = []
+    curr_len = 0
+    for p in paragraphs:
+        if curr_len + len(p) > 1000 and curr:
+            chunks.append("\n\n".join(curr))
+            curr = [p]
+            curr_len = len(p)
+        else:
+            curr.append(p)
+            curr_len += len(p)
+    if curr:
+        chunks.append("\n\n".join(curr))
+
+    if not chunks:
+        chunks = [source_text]
+
+    try:
+        q_vec = embedding_service.generate_query_embedding(cleaned_q)
+        chunk_embeddings = embedding_service.generate_embeddings(chunks)
+        scored_chunks: List[Tuple[float, str]] = []
+        for ch, emb in zip(chunks, chunk_embeddings):
+            sim = search_service.cosine_similarity(q_vec, emb)
+            scored_chunks.append((sim, ch))
+
+        scored_chunks.sort(key=lambda x: x[0], reverse=True)
+        relevant_chunks = [ch for sim, ch in scored_chunks if sim >= min_similarity]
+        if relevant_chunks:
+            return relevant_chunks[:max_chunks]
+    except Exception as e:
+        logger.warning(f"Embedding scoring on transcript chunks failed: {str(e)}")
+
+    # Keyword matching fallback for transcript chunks
+    stop_words = {"what", "is", "the", "a", "an", "how", "why", "in", "to", "of", "and", "or", "for", "on", "with", "explain", "describe", "can", "you", "tell", "me", "about"}
+    q_words = set(re.findall(r"\w+", cleaned_q.lower())) - stop_words
+    keyword_scored = []
+    for ch in chunks:
+        ch_words = set(re.findall(r"\w+", ch.lower()))
+        overlap = len(q_words & ch_words)
+        if overlap > 0:
+            keyword_scored.append((overlap, ch))
+    if keyword_scored:
+        keyword_scored.sort(key=lambda x: x[0], reverse=True)
+        return [ch for _, ch in keyword_scored[:max_chunks]]
+
+    return []
+
+
+def ask_ai_about_lecture(
+    transcript: Transcript,
+    question: str,
+    db: Optional[Session] = None,
+    lecture: Optional[Lecture] = None,
+    model: Optional[str] = None,
+    coordinator: Optional[GroqConcurrencyCoordinator] = None,
+) -> str:
+    """Ground student question against retrieved lecture chunks and query Groq Ask AI model."""
     source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
     if source_text is None or not source_text.strip():
         raise GenerationError("Transcript source text is empty or unavailable")
 
-    prompt = build_ask_ai_prompt(source_text.strip(), question.strip())
-    response_text = call_groq_llm(prompt, system_prompt=ASK_AI_SYSTEM_PROMPT)
+    lecture_id = getattr(transcript, "lecture_id", None)
+    if lecture_id is None and lecture is not None:
+        lecture_id = lecture.id
 
-    if not response_text or not response_text.strip():
+    # Retrieve relevant chunks if db is provided and lecture_id is available
+    retrieved_chunks: List[str] = []
+    if db is not None and lecture_id is not None:
+        retrieved_chunks = retrieve_relevant_lecture_chunks(
+            db=db,
+            lecture_id=lecture_id,
+            question=question,
+            transcript=transcript,
+        )
+    else:
+        # Fallback when db session not passed (e.g. legacy/mocked unit test calls)
+        cleaned_src = source_text.strip()
+        if len(cleaned_src) <= 1500:
+            retrieved_chunks = [cleaned_src]
+        else:
+            paragraphs = [p.strip() for p in cleaned_src.split("\n\n") if p.strip()]
+            stop_words = {"what", "is", "the", "a", "an", "how", "why", "in", "to", "of", "and"}
+            q_words = set(re.findall(r"\w+", question.lower())) - stop_words
+            matching = [p for p in paragraphs if q_words & set(re.findall(r"\w+", p.lower()))]
+            retrieved_chunks = matching[:3] if matching else paragraphs[:2]
+
+    # If no relevant chunks found in lecture content, return clear message without calling LLM
+    if not retrieved_chunks:
+        return "The lecture does not contain enough relevant information to answer this question. Please ask a question related to the lecture content."
+
+    retrieved_context = "\n\n---\n\n".join(retrieved_chunks)
+    prompt = build_ask_ai_prompt(retrieved_context, question.strip())
+
+    target_model = model or getattr(settings, "GROQ_ASK_AI_MODEL", "openai/gpt-oss-20b")
+    coord = coordinator or default_ask_ai_coordinator
+
+    import sys
+    current_mod = sys.modules.get("app.services.generation_service") or sys.modules.get(__name__)
+    caller = getattr(current_mod, "call_groq_llm", call_groq_llm) if current_mod else call_groq_llm
+
+    try:
+        response_text = caller(
+            prompt,
+            system_prompt=ASK_AI_SYSTEM_PROMPT,
+            model=target_model,
+            coordinator=coord,
+        )
+    except Exception as e:
+        logger.error(f"Ask AI LLM call failed with model '{target_model}': {str(e)}")
+        raise GenerationError(f"Ask AI generation failed: {str(e)}") from e
+
+    if not response_text or not str(response_text).strip():
         raise GenerationError("LLM returned an empty response")
 
-    cleaned = response_text.strip()
+    cleaned = str(response_text).strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if lines[0].startswith("```"):

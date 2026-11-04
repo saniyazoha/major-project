@@ -9,7 +9,8 @@ from app.db.session import get_db
 from app.api.dependencies import get_current_user, require_faculty, require_student
 from app.schemas.lecture import LectureResponse
 from app.schemas.transcript import TranscriptResponse, TranscriptUpdate
-from app.schemas.generation import NoteResponse, FlashcardResponse, QuizResponse, GlossaryResponse, AskAIRequest, AskAIResponse
+from app.schemas.generation import NoteResponse, FlashcardResponse, QuizResponse, GlossaryResponse, AskAIRequest, AskAIResponse, AskAIQuotaResponse
+from app.core.config import settings
 from app.schemas.analytics import LectureAnalyticsResponse
 from app.schemas.flashcard_progress import FlashcardReviewItemResponse
 from app.schemas.quiz_attempt import (
@@ -888,9 +889,30 @@ def ask_ai_about_lecture(
             detail="Transcript is empty or unavailable for this lecture",
         )
 
+    # Check and increment student's daily question quota
     try:
-        answer = generation_service.ask_ai_about_lecture(transcript, payload.question)
-        return AskAIResponse(answer=answer)
+        used, remaining, limit = generation_service.default_student_limiter.check_and_increment(
+            student_id=current_student["user_id"],
+            limit=settings.ASK_AI_DAILY_STUDENT_LIMIT,
+        )
+    except generation_service.QuestionLimitExceededError as qle:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(qle),
+        )
+
+    try:
+        answer = generation_service.ask_ai_about_lecture(
+            transcript,
+            payload.question,
+            db=db,
+            lecture=lecture,
+        )
+        return AskAIResponse(
+            answer=answer,
+            remaining_questions=remaining,
+            daily_limit=limit,
+        )
     except generation_service.GenerationError as e:
         logger.error(f"Ask AI generation error for lecture {lecture_id}: {str(e)}", exc_info=True)
         raise HTTPException(
@@ -903,3 +925,39 @@ def ask_ai_about_lecture(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="LLM generation failed: An unexpected error occurred while processing your request.",
         )
+
+
+@router.get("/{lecture_id}/ask-ai/quota", response_model=AskAIQuotaResponse, status_code=status.HTTP_200_OK)
+def get_ask_ai_quota(
+    lecture_id: int,
+    db: Session = Depends(get_db),
+    current_student: dict = Depends(require_student),
+):
+    """Return daily Ask AI question quota usage and remaining count for current student."""
+    lecture, error = lecture_service.get_lecture_by_id(
+        db,
+        lecture_id=lecture_id,
+        user_id=current_student["user_id"],
+        role="student",
+    )
+    if error == "LECTURE_NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lecture not found",
+        )
+    if error == "ACCESS_DENIED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied for this lecture",
+        )
+
+    used, remaining, limit = generation_service.default_student_limiter.get_usage(
+        student_id=current_student["user_id"],
+        limit=settings.ASK_AI_DAILY_STUDENT_LIMIT,
+    )
+    return AskAIQuotaResponse(
+        remaining_questions=remaining,
+        daily_limit=limit,
+        used_today=used,
+        resets_at="00:00 UTC",
+    )

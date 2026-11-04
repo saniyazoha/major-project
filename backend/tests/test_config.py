@@ -98,3 +98,20 @@ def test_llm_fallback_models_empty_falls_back_to_primary():
         assert settings.llm_fallback_models == [settings.GROQ_LLM_MODEL]
     finally:
         os.environ.pop("GROQ_LLM_MODELS_FALLBACK", None)
+
+
+def test_ask_ai_model_and_limit_configuration():
+    """Verify Ask AI model and student question limit default and env override."""
+    settings = Settings(_env_file=None)
+    assert settings.GROQ_ASK_AI_MODEL == "openai/gpt-oss-20b"
+    assert settings.ASK_AI_DAILY_STUDENT_LIMIT == 15
+
+    os.environ["GROQ_ASK_AI_MODEL"] = "custom-ask-model"
+    os.environ["ASK_AI_DAILY_STUDENT_LIMIT"] = "25"
+    try:
+        custom_settings = Settings(_env_file=None)
+        assert custom_settings.GROQ_ASK_AI_MODEL == "custom-ask-model"
+        assert custom_settings.ASK_AI_DAILY_STUDENT_LIMIT == 25
+    finally:
+        os.environ.pop("GROQ_ASK_AI_MODEL", None)
+        os.environ.pop("ASK_AI_DAILY_STUDENT_LIMIT", None)
