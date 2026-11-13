@@ -1620,6 +1620,33 @@ def chunk_transcript_text(
     return chunks
 
 
+def _keyword_overlap_score(
+    cleaned_q: str,
+    chunks: List[str],
+    min_overlap_ratio: float = 0.20,
+) -> List[str]:
+    """Score text chunks against question keywords with stop-word filtering and length normalization."""
+    stop_words = {
+        "what", "is", "the", "a", "an", "how", "why", "in", "to", "of", "and",
+        "or", "for", "on", "with", "explain", "describe", "can", "you", "tell",
+        "me", "about", "are", "do", "does", "did", "was", "were", "be", "been"
+    }
+    q_words = set(re.findall(r"\w+", cleaned_q.lower())) - stop_words
+    if not q_words:
+        return []
+    keyword_scored = []
+    for ch in chunks:
+        ch_words = set(re.findall(r"\w+", ch.lower()))
+        overlap = len(q_words & ch_words)
+        if overlap > 0:
+            score = overlap / max(1, len(q_words))
+            keyword_scored.append((score, ch))
+    if not keyword_scored:
+        return []
+    keyword_scored.sort(key=lambda x: x[0], reverse=True)
+    return [ch for score, ch in keyword_scored if score >= min_overlap_ratio]
+
+
 def retrieve_relevant_lecture_chunks(
     db: Optional[Session] = None,
     lecture_id: Optional[int] = None,
@@ -1629,108 +1656,152 @@ def retrieve_relevant_lecture_chunks(
     transcript: Optional[Transcript] = None,
     source_text: Optional[str] = None,
     max_context_chars: int = 4000,
+    enable_embeddings: Optional[bool] = None,
 ) -> List[str]:
     """Retrieve relevant chunks of content specifically for this lecture and question.
-    Searches NoteEmbedding records if present, otherwise segments and scores transcript chunks.
+    When embeddings are enabled (ENABLE_NOTE_EMBEDDINGS=True), searches NoteEmbedding records
+    or computes embedding cosine similarity on transcript chunks.
+    When embeddings are disabled (ENABLE_NOTE_EMBEDDINGS=False, pilot default), skips heavy model
+    downloads/calculations and uses keyword overlap retrieval directly.
     Guarantees isolation: only chunks belonging to this lecture_id are queried.
-    Enforces maximum context size (max_context_chars) and relevance threshold (min_similarity).
+    Enforces maximum context size (max_context_chars) and relevance threshold.
     """
     cleaned_q = question.strip()
     if not cleaned_q:
         return []
 
-    # 1. Query NoteEmbedding records strictly for this lecture_id (if db session provided)
+    use_embeddings = (
+        getattr(settings, "ENABLE_NOTE_EMBEDDINGS", False)
+        if enable_embeddings is None
+        else enable_embeddings
+    )
+
+    if use_embeddings:
+        # 1. Query NoteEmbedding records strictly for this lecture_id (if db session provided)
+        if db is not None and lecture_id is not None:
+            note_records = (
+                db.query(NoteEmbedding)
+                .filter(NoteEmbedding.lecture_id == lecture_id)
+                .all()
+            )
+
+            if note_records:
+                try:
+                    query_vec = embedding_service.generate_query_embedding(cleaned_q)
+                    scored: List[Tuple[float, str]] = []
+                    for rec in note_records:
+                        score = search_service.cosine_similarity(query_vec, rec.embedding)
+                        scored.append((score, rec.chunk_text))
+
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    relevant = [chunk for score, chunk in scored if score >= min_similarity]
+
+                    # Budget-aware selection up to max_chunks and max_context_chars
+                    selected: List[str] = []
+                    total_chars = 0
+                    for ch in relevant[:max_chunks]:
+                        if total_chars + len(ch) > max_context_chars:
+                            rem = max_context_chars - total_chars
+                            if rem >= 100:
+                                slice_budget = max(0, rem - 3)
+                                truncated = ch[:slice_budget].rsplit(" ", 1)[0] + "..."
+                                selected.append(truncated)
+                                total_chars += len(truncated)
+                            break
+                        selected.append(ch)
+                        total_chars += len(ch)
+                    return selected
+                except Exception as e:
+                    logger.warning(f"Semantic search on NoteEmbedding failed for lecture {lecture_id}: {str(e)}")
+                    return []
+
+        # 2. Fallback: chunk and score transcript if NoteEmbedding not found
+        if source_text is None:
+            if transcript is None and db is not None and lecture_id is not None:
+                transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
+            if transcript is not None:
+                source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
+
+        if not source_text or not source_text.strip():
+            return []
+
+        chunks = chunk_transcript_text(source_text, max_chunk_chars=800, overlap_chars=100)
+        if not chunks:
+            return []
+
+        scored_chunks: List[Tuple[float, str]] = []
+
+        # Primary fallback scoring: embedding cosine similarity
+        try:
+            q_vec = embedding_service.generate_query_embedding(cleaned_q)
+            chunk_embeddings = embedding_service.generate_embeddings(chunks)
+            for ch, emb in zip(chunks, chunk_embeddings):
+                sim = search_service.cosine_similarity(q_vec, emb)
+                scored_chunks.append((sim, ch))
+
+            scored_chunks.sort(key=lambda x: x[0], reverse=True)
+            relevant_chunks = [ch for sim, ch in scored_chunks if sim >= min_similarity]
+        except Exception as e:
+            logger.warning(f"Embedding scoring on transcript chunks failed: {str(e)}")
+            relevant_chunks = []
+
+        # Secondary fallback: keyword overlap scoring if embeddings failed
+        if not relevant_chunks and not scored_chunks:
+            relevant_chunks = _keyword_overlap_score(cleaned_q, chunks)
+
+        if not relevant_chunks:
+            return []
+
+        selected = []
+        total_chars = 0
+        for ch in relevant_chunks[:max_chunks]:
+            if total_chars + len(ch) > max_context_chars:
+                rem = max_context_chars - total_chars
+                if rem >= 100:
+                    slice_budget = max(0, rem - 3)
+                    truncated = ch[:slice_budget].rsplit(" ", 1)[0] + "..."
+                    selected.append(truncated)
+                    total_chars += len(truncated)
+                break
+            selected.append(ch)
+            total_chars += len(ch)
+
+        return selected
+
+    # --------------------------------------------------------------------------
+    # Embeddings Disabled (Pilot Mode): Pure Keyword Overlap Retrieval Fallback
+    # --------------------------------------------------------------------------
+    chunks = []
+    # If NoteEmbedding records exist from earlier processing, use their chunk_text
     if db is not None and lecture_id is not None:
         note_records = (
             db.query(NoteEmbedding)
             .filter(NoteEmbedding.lecture_id == lecture_id)
             .all()
         )
-
         if note_records:
-            try:
-                query_vec = embedding_service.generate_query_embedding(cleaned_q)
-                scored: List[Tuple[float, str]] = []
-                for rec in note_records:
-                    score = search_service.cosine_similarity(query_vec, rec.embedding)
-                    scored.append((score, rec.chunk_text))
+            chunks = [rec.chunk_text for rec in note_records if rec.chunk_text and rec.chunk_text.strip()]
 
-                scored.sort(key=lambda x: x[0], reverse=True)
-                relevant = [chunk for score, chunk in scored if score >= min_similarity]
+    # If no note records, chunk source transcript
+    if not chunks:
+        if source_text is None:
+            if transcript is None and db is not None and lecture_id is not None:
+                transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
+            if transcript is not None:
+                source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
 
-                # Budget-aware selection up to max_chunks and max_context_chars
-                selected: List[str] = []
-                total_chars = 0
-                for ch in relevant[:max_chunks]:
-                    if total_chars + len(ch) > max_context_chars:
-                        rem = max_context_chars - total_chars
-                        if rem >= 100:
-                            slice_budget = max(0, rem - 3)
-                            truncated = ch[:slice_budget].rsplit(" ", 1)[0] + "..."
-                            selected.append(truncated)
-                            total_chars += len(truncated)
-                        break
-                    selected.append(ch)
-                    total_chars += len(ch)
-                return selected
-            except Exception as e:
-                logger.warning(f"Semantic search on NoteEmbedding failed for lecture {lecture_id}: {str(e)}")
-                return []
+        if not source_text or not source_text.strip():
+            return []
 
-    # 2. Fallback: chunk and score transcript if NoteEmbedding not found
-    if source_text is None:
-        if transcript is None and db is not None and lecture_id is not None:
-            transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
-        if transcript is not None:
-            source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
+        chunks = chunk_transcript_text(source_text, max_chunk_chars=800, overlap_chars=100)
 
-    if not source_text or not source_text.strip():
-        return []
-
-    chunks = chunk_transcript_text(source_text, max_chunk_chars=800, overlap_chars=100)
     if not chunks:
         return []
 
-    scored_chunks: List[Tuple[float, str]] = []
-
-    # Primary fallback scoring: embedding cosine similarity
-    try:
-        q_vec = embedding_service.generate_query_embedding(cleaned_q)
-        chunk_embeddings = embedding_service.generate_embeddings(chunks)
-        for ch, emb in zip(chunks, chunk_embeddings):
-            sim = search_service.cosine_similarity(q_vec, emb)
-            scored_chunks.append((sim, ch))
-
-        scored_chunks.sort(key=lambda x: x[0], reverse=True)
-        relevant_chunks = [ch for sim, ch in scored_chunks if sim >= min_similarity]
-    except Exception as e:
-        logger.warning(f"Embedding scoring on transcript chunks failed: {str(e)}")
-        relevant_chunks = []
-
-    # Secondary fallback: keyword overlap scoring if embeddings failed
-    if not relevant_chunks and not scored_chunks:
-        stop_words = {
-            "what", "is", "the", "a", "an", "how", "why", "in", "to", "of", "and",
-            "or", "for", "on", "with", "explain", "describe", "can", "you", "tell",
-            "me", "about", "are", "do", "does", "did", "was", "were", "be", "been"
-        }
-        q_words = set(re.findall(r"\w+", cleaned_q.lower())) - stop_words
-        if q_words:
-            keyword_scored = []
-            for ch in chunks:
-                ch_words = set(re.findall(r"\w+", ch.lower()))
-                overlap = len(q_words & ch_words)
-                if overlap > 0:
-                    score = overlap / max(1, len(q_words))
-                    keyword_scored.append((score, ch))
-            if keyword_scored:
-                keyword_scored.sort(key=lambda x: x[0], reverse=True)
-                relevant_chunks = [ch for score, ch in keyword_scored if score >= 0.20]
-
+    relevant_chunks = _keyword_overlap_score(cleaned_q, chunks)
     if not relevant_chunks:
         return []
 
-    # Budget-aware selection up to max_chunks and max_context_chars
     selected = []
     total_chars = 0
     for ch in relevant_chunks[:max_chunks]:
@@ -2002,9 +2073,14 @@ def process_lecture_generation(
             # 1. Auto-Glossary Accumulation into subject_glossary
             subject_glossary_service.upsert_subject_glossary_terms(db, lecture.subject_id, all_glossary)
 
-            # 2. Generate Note Embeddings for Semantic Search
-            chunks_to_embed = notes_parts if notes_parts else [combined_notes]
-            search_service.create_note_embeddings_for_lecture(db, lecture.id, lecture.subject_id, chunks_to_embed)
+            # 2. Generate Note Embeddings for Semantic Search (guarded by ENABLE_NOTE_EMBEDDINGS)
+            if getattr(settings, "ENABLE_NOTE_EMBEDDINGS", False):
+                chunks_to_embed = notes_parts if notes_parts else [combined_notes]
+                search_service.create_note_embeddings_for_lecture(db, lecture.id, lecture.subject_id, chunks_to_embed)
+            else:
+                logger.info(
+                    f"Skipping note embedding generation for lecture {lecture.id} (ENABLE_NOTE_EMBEDDINGS=False)"
+                )
 
             # 3. Extract Concept Edges for Knowledge Graph
             concept_extraction_service.extract_and_save_concept_edges(

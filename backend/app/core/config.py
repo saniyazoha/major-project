@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     TARGET_AUDIO_CHANNELS: int = 1                  # Mono single channel
     TARGET_AUDIO_BITRATE: str = "32k"               # 32 kbps compressed MP3
 
+    # Embedding & Semantic Search Settings
+    ENABLE_NOTE_EMBEDDINGS: bool = False
+
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
 

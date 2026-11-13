@@ -26,6 +26,12 @@ from app.services.generation_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def enable_embeddings_for_hardening_tests(monkeypatch):
+    """Enable embeddings for Unit 4 hardening tests that explicitly mock embedding_service."""
+    monkeypatch.setattr(settings, "ENABLE_NOTE_EMBEDDINGS", True)
+
+
 @pytest.fixture
 def sqlite_session():
     """In-memory SQLite session for testing database isolation and queries."""
