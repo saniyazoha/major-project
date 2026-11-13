@@ -723,3 +723,35 @@ def test_queue_status_inspection_and_unregistration():
     status3 = coord.get_status()
     assert status3["active_transcriptions"] == []
     assert status3["queued_transcriptions"] == []
+
+
+def test_fifo_queue_strictly_blocks_out_of_order_acquisition():
+    """Verify that even if condition variable awakens a trailing waiter first, it cannot acquire ahead of the head."""
+    coord = JobCoordinator()
+    execution_order = []
+
+    # Register active job 100, then queued 101, then queued 102
+    coord.register_transcription(100)
+    coord.register_transcription(101)
+    coord.register_transcription(102)
+
+    def worker(jid: int):
+        with coord.acquire_transcription_gate(jid):
+            execution_order.append(jid)
+
+    # Active job 100 enters gate
+    with coord.acquire_transcription_gate(100):
+        # Start workers for 101 and 102
+        t101 = threading.Thread(target=worker, args=(101,))
+        t102 = threading.Thread(target=worker, args=(102,))
+        t101.start()
+        time.sleep(0.01)
+        t102.start()
+        time.sleep(0.02)
+        execution_order.append(100)
+
+    t101.join()
+    t102.join()
+
+    # Must be 100, then 101, then 102
+    assert execution_order == [100, 101, 102]

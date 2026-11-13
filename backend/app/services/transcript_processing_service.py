@@ -1,6 +1,7 @@
 import json
 import time
 from typing import Optional, Tuple
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.lecture import Lecture
 from app.models.transcript import Transcript

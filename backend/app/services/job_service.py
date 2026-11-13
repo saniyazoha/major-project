@@ -198,25 +198,45 @@ class _JobGate:
     def __enter__(self):
         with self.coordinator._lock:
             if self.job_type == "transcription":
-                if self.lecture_id not in self.coordinator._transcription_fifo and self.coordinator._active_transcription_id != self.lecture_id:
-                    self.coordinator._transcription_fifo.append(self.lecture_id)
-                while self.coordinator._active_transcription_id is not None and self.coordinator._active_transcription_id != self.lecture_id:
-                    self.coordinator._transcription_cond.wait()
-                if self.coordinator._transcription_fifo and self.coordinator._transcription_fifo[0] == self.lecture_id:
-                    self.coordinator._transcription_fifo.pop(0)
-                self.coordinator._active_transcription_id = self.lecture_id
-                self.coordinator._queued_transcriptions.discard(self.lecture_id)
-                self.coordinator._active_transcriptions.add(self.lecture_id)
+                if self.coordinator._active_transcription_id != self.lecture_id:
+                    if self.lecture_id not in self.coordinator._transcription_fifo:
+                        self.coordinator._transcription_fifo.append(self.lecture_id)
+                    try:
+                        while self.coordinator._active_transcription_id is not None or (
+                            self.coordinator._transcription_fifo and self.coordinator._transcription_fifo[0] != self.lecture_id
+                        ):
+                            self.coordinator._transcription_cond.wait()
+                    except Exception:
+                        if self.lecture_id in self.coordinator._transcription_fifo:
+                            self.coordinator._transcription_fifo.remove(self.lecture_id)
+                        self.coordinator._queued_transcriptions.discard(self.lecture_id)
+                        self.coordinator._transcription_cond.notify_all()
+                        raise
+                    if self.coordinator._transcription_fifo and self.coordinator._transcription_fifo[0] == self.lecture_id:
+                        self.coordinator._transcription_fifo.pop(0)
+                    self.coordinator._active_transcription_id = self.lecture_id
+                    self.coordinator._queued_transcriptions.discard(self.lecture_id)
+                    self.coordinator._active_transcriptions.add(self.lecture_id)
             else:
-                if self.lecture_id not in self.coordinator._generation_fifo and self.coordinator._active_generation_id != self.lecture_id:
-                    self.coordinator._generation_fifo.append(self.lecture_id)
-                while self.coordinator._active_generation_id is not None and self.coordinator._active_generation_id != self.lecture_id:
-                    self.coordinator._generation_cond.wait()
-                if self.coordinator._generation_fifo and self.coordinator._generation_fifo[0] == self.lecture_id:
-                    self.coordinator._generation_fifo.pop(0)
-                self.coordinator._active_generation_id = self.lecture_id
-                self.coordinator._queued_generations.discard(self.lecture_id)
-                self.coordinator._active_generations.add(self.lecture_id)
+                if self.coordinator._active_generation_id != self.lecture_id:
+                    if self.lecture_id not in self.coordinator._generation_fifo:
+                        self.coordinator._generation_fifo.append(self.lecture_id)
+                    try:
+                        while self.coordinator._active_generation_id is not None or (
+                            self.coordinator._generation_fifo and self.coordinator._generation_fifo[0] != self.lecture_id
+                        ):
+                            self.coordinator._generation_cond.wait()
+                    except Exception:
+                        if self.lecture_id in self.coordinator._generation_fifo:
+                            self.coordinator._generation_fifo.remove(self.lecture_id)
+                        self.coordinator._queued_generations.discard(self.lecture_id)
+                        self.coordinator._generation_cond.notify_all()
+                        raise
+                    if self.coordinator._generation_fifo and self.coordinator._generation_fifo[0] == self.lecture_id:
+                        self.coordinator._generation_fifo.pop(0)
+                    self.coordinator._active_generation_id = self.lecture_id
+                    self.coordinator._queued_generations.discard(self.lecture_id)
+                    self.coordinator._active_generations.add(self.lecture_id)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
