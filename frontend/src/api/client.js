@@ -172,6 +172,95 @@ export async function apiRequest(endpoint, options = {}) {
   return data;
 }
 
+/**
+ * Upload helper using XMLHttpRequest to support client-side progress events.
+ *
+ * @param {string} endpoint - API path (e.g. "/lectures/upload")
+ * @param {FormData} formData - Multipart form data
+ * @param {Function} [onProgress] - Callback receiving (percent, loadedBytes, totalBytes)
+ * @param {Object} [options] - Additional options
+ */
+export function uploadWithProgress(endpoint, formData, onProgress, options = {}) {
+  return new Promise((resolve, reject) => {
+    let baseUrl;
+    try {
+      baseUrl = getBaseUrl();
+    } catch (err) {
+      return reject(err);
+    }
+    const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+    const url = `${baseUrl}${normalizedEndpoint}`;
+
+    const xhr = new XMLHttpRequest();
+    xhr.open(options.method || "POST", url);
+
+    const token = getStoredToken();
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
+
+    if (xhr.upload && typeof onProgress === "function") {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          onProgress(percent, event.loaded, event.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        clearAuthToken();
+        if (
+          typeof window !== "undefined" &&
+          window.location &&
+          window.location.pathname !== "/login"
+        ) {
+          window.location.href = "/login";
+        }
+      }
+
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch (e) {
+        data = xhr.responseText;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        let message = `API request failed with status ${xhr.status}`;
+        if (data && typeof data === "object") {
+          if (typeof data.detail === "string") {
+            message = data.detail;
+          } else if (Array.isArray(data.detail)) {
+            message = data.detail.map((err) => err.msg || err).join("; ");
+          } else if (typeof data.message === "string") {
+            message = data.message;
+          }
+        } else if (typeof data === "string" && data.trim()) {
+          message = data;
+        }
+
+        const error = new Error(message);
+        error.status = xhr.status;
+        error.data = data;
+        reject(error);
+      }
+    };
+
+    xhr.onerror = () => {
+      const error = new Error(`Network error connecting to backend at ${url}`);
+      error.status = 0;
+      error.data = null;
+      reject(error);
+    };
+
+    xhr.send(formData);
+  });
+}
+
 export const apiClient = {
   get: (endpoint, options = {}) =>
     apiRequest(endpoint, { ...options, method: "GET" }),
@@ -183,6 +272,8 @@ export const apiClient = {
     apiRequest(endpoint, { ...options, method: "PATCH", body }),
   delete: (endpoint, options = {}) =>
     apiRequest(endpoint, { ...options, method: "DELETE" }),
+  upload: (endpoint, formData, onProgress, options = {}) =>
+    uploadWithProgress(endpoint, formData, onProgress, options),
 };
 
 export default apiClient;

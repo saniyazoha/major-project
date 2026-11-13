@@ -46,7 +46,32 @@ router = APIRouter(prefix="/lectures", tags=["lectures"])
 
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".m4a"}
-ALLOWED_CONTENT_TYPES = {"audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/x-m4a", "audio/m4a"}
+ALLOWED_CONTENT_TYPES = {
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/m4a",
+    "application/octet-stream",
+}
+
+# Signatures of known non-audio / malicious file formats that must be rejected regardless of extension
+FORBIDDEN_FILE_SIGNATURES = (
+    b"MZ",                # Windows PE executable (EXE/DLL)
+    b"\x7fELF",           # Linux ELF executable
+    b"PK\x03\x04",        # ZIP / Office document / APK
+    b"%PDF",              # PDF document
+    b"<!DOCTYPE",         # HTML document
+    b"<html",             # HTML document
+    b"<?xml",             # XML document
+    b"\x89PNG\r\n\x1a\n", # PNG image
+    b"\xff\xd8\xff",      # JPEG image
+    b"GIF87a",            # GIF image
+    b"GIF89a",            # GIF image
+)
 
 
 def is_valid_audio_file(file: UploadFile) -> bool:
@@ -54,11 +79,48 @@ def is_valid_audio_file(file: UploadFile) -> bool:
     if not file.filename:
         return False
     ext = os.path.splitext(file.filename)[1].lower()
-    if ext in ALLOWED_EXTENSIONS:
-        return True
-    if file.content_type and file.content_type.lower() in ALLOWED_CONTENT_TYPES:
-        return True
-    return False
+    if ext not in ALLOWED_EXTENSIONS:
+        return False
+
+    if file.content_type:
+        content_type = file.content_type.lower().split(";")[0].strip()
+        # Reject non-audio content types explicitly
+        if content_type.startswith(("video/", "image/", "text/", "application/pdf", "application/x-msdownload", "application/x-dosexec")):
+            return False
+        if content_type not in ALLOWED_CONTENT_TYPES and not content_type.startswith("audio/"):
+            return False
+
+    return True
+
+
+def validate_audio_content(contents: bytes, filename: str) -> None:
+    """Validate audio bytes for:
+    - Empty file (0 bytes)
+    - File size within settings.MAX_UPLOAD_SIZE_BYTES
+    - Rejection of known non-audio / executable / document signatures
+    """
+    if len(contents) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty. Please upload a valid audio recording.",
+        )
+
+    max_size = getattr(settings, "MAX_UPLOAD_SIZE_BYTES", 200 * 1024 * 1024)
+    if len(contents) > max_size:
+        max_mb = max_size // (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded file exceeds maximum allowed size of {max_mb} MB.",
+        )
+
+    # Check for forbidden non-audio / executable / document signatures
+    header = contents[:16]
+    for sig in FORBIDDEN_FILE_SIGNATURES:
+        if header.startswith(sig):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or unsupported audio content. The file content does not match allowed audio formats.",
+            )
 
 
 @router.post("/upload", response_model=LectureResponse, status_code=status.HTTP_201_CREATED)
@@ -84,12 +146,9 @@ def upload_lecture(
             detail="Failed to read uploaded file",
         )
 
+    # Validate file size, non-empty, and media content
+    validate_audio_content(contents, file.filename or "audio.mp3")
     file_size = len(contents)
-    if file_size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty",
-        )
 
     ext = os.path.splitext(file.filename)[1].lower() or ".mp3"
     file_type = file.content_type or f"audio/{ext.lstrip('.')}"

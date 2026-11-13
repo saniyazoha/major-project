@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # Job Concurrency & Stale Recovery Settings
     STALE_JOB_TIMEOUT_SECONDS: int = 1800
 
+    # Audio Upload & Preprocessing Settings
+    MAX_UPLOAD_SIZE_BYTES: int = 200 * 1024 * 1024  # 200 MB maximum upload size
+    TARGET_AUDIO_SAMPLE_RATE: int = 16000           # 16 kHz sample rate optimal for Whisper
+    TARGET_AUDIO_CHANNELS: int = 1                  # Mono single channel
+    TARGET_AUDIO_BITRATE: str = "32k"               # 32 kbps compressed MP3
+
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
 

@@ -7,6 +7,8 @@ import {
   UploadCloud,
   X,
   Loader2,
+  Mic,
+  RotateCcw,
 } from "lucide-react";
 
 import { useEffect, useRef, useState } from "react";
@@ -18,6 +20,16 @@ export const LANGUAGE_OPTIONS = [
   { label: "Kannada", value: "kan" },
   { label: "English", value: "eng" },
   { label: "Mixed", value: "mix" },
+];
+
+export const MAX_FILE_SIZE = 200 * 1024 * 1024; // 200 MB, consistent with backend MAX_UPLOAD_SIZE_BYTES
+export const ALLOWED_EXTENSIONS = [".mp3", ".wav", ".m4a"];
+
+export const RECORDING_TIPS = [
+  { title: "Microphone", text: "Prefer a clear microphone or lapel/headset mic close to the speaker." },
+  { title: "Environment", text: "Record in a quiet room or lecture hall to minimize echo and reverb." },
+  { title: "Noise", text: "Avoid unnecessary background chatter, keyboard clicks, or fan hum." },
+  { title: "Integrity", text: "Prefer one complete lecture recording without mid-lecture cuts or splits." },
 ];
 
 function FacultyUploads() {
@@ -34,6 +46,7 @@ function FacultyUploads() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [error, setError] = useState("");
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [subjectBatchOptions, setSubjectBatchOptions] = useState([]);
 
   /* =====================================================
@@ -103,7 +116,7 @@ function FacultyUploads() {
 
   const MAX_FILE_SIZE = 200 * 1024 * 1024;
 
-  const allowedExtensions = [".mp3", ".wav", ".m4a"];
+  const allowedExtensions = ALLOWED_EXTENSIONS;
 
   const validateFile = (file) => {
     if (!file) {
@@ -120,18 +133,20 @@ function FacultyUploads() {
       setError(
         "Unsupported audio format. Please select an .mp3, .wav, or .m4a file.",
       );
+      return false;
+    }
 
+    if (file.size === 0) {
+      setError("The selected audio file is empty (0 bytes). Please select a valid recording.");
       return false;
     }
 
     if (file.size > MAX_FILE_SIZE) {
       setError("The selected file exceeds the maximum size of 200 MB.");
-
       return false;
     }
 
     setError("");
-
     return true;
   };
 
@@ -295,6 +310,7 @@ function FacultyUploads() {
     const selectedBatchId = parseInt(parts[1], 10) || 1;
 
     setIsUploading(true);
+    setUploadProgress(0);
 
     try {
       const formData = new FormData();
@@ -302,9 +318,19 @@ function FacultyUploads() {
       formData.append("batch_id", selectedBatchId);
       formData.append("file", selectedFile);
 
-      const createdLecture = await apiClient.post("/lectures/upload", formData);
+      let createdLecture;
+      if (typeof apiClient.upload === "function") {
+        createdLecture = await apiClient.upload(
+          "/lectures/upload",
+          formData,
+          (pct) => setUploadProgress(pct),
+        );
+      } else {
+        createdLecture = await apiClient.post("/lectures/upload", formData);
+      }
 
       setIsUploading(false);
+      setUploadProgress(100);
       clearForm();
       navigate(`/faculty/lectures/${createdLecture.id}`);
     } catch (err) {
@@ -751,6 +777,70 @@ function FacultyUploads() {
         </div>
 
         {/* =================================================
+            RECORDING TIPS FOR LECTURERS
+        ================================================= */}
+
+        <div
+          style={{
+            marginTop: 22,
+            padding: "16px 18px",
+            borderRadius: 10,
+            background: "#f8fafc",
+            border: "1px solid #e2e8f0",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 11 }}>
+            <Mic size={19} style={{ color: "#1769aa", flexShrink: 0, marginTop: 1 }} />
+            <div>
+              <strong style={{ fontSize: 13, color: "#1e293b" }}>
+                Recording Tips for High-Accuracy AI Transcription:
+              </strong>
+              <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12, color: "#475569", lineHeight: 1.6 }}>
+                <li><strong>Microphone:</strong> Prefer a clear microphone or lapel/headset mic positioned close to the speaker.</li>
+                <li><strong>Environment:</strong> Record in a quiet room or lecture hall to minimize echo and reverb.</li>
+                <li><strong>Noise:</strong> Avoid unnecessary background chatter, keyboard clicks, or fan hum.</li>
+                <li><strong>Integrity:</strong> Prefer one complete lecture recording without mid-lecture cuts or splits.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        {/* =================================================
+            UPLOAD PROGRESS BAR
+        ================================================= */}
+
+        {isUploading && (
+          <div
+            style={{
+              marginTop: 20,
+              padding: "16px 18px",
+              borderRadius: 10,
+              background: "#f0f7ff",
+              border: "1px solid #c7dffc",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#1769aa" }}>
+                {uploadProgress < 100 ? "Uploading lecture audio..." : "Finalizing upload on server..."}
+              </span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: "#1769aa" }}>
+                {uploadProgress}%
+              </span>
+            </div>
+            <div style={{ width: "100%", height: 8, background: "#d7e6f8", borderRadius: 4, overflow: "hidden" }}>
+              <div
+                style={{
+                  width: `${Math.max(uploadProgress, 5)}%`,
+                  height: "100%",
+                  background: "#1769aa",
+                  transition: "width 0.25s ease",
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* =================================================
             PROCESSING INFORMATION
         ================================================= */}
 
@@ -847,7 +937,16 @@ function FacultyUploads() {
             {isUploading ? (
               <>
                 <Loader2 size={17} className="animate-spin" />
-                <span>Uploading...</span>
+                <span>
+                  {uploadProgress > 0 && uploadProgress < 100
+                    ? `Uploading (${uploadProgress}%)...`
+                    : "Uploading..."}
+                </span>
+              </>
+            ) : error && selectedFile ? (
+              <>
+                <RotateCcw size={17} />
+                <span>Retry Upload</span>
               </>
             ) : (
               <>

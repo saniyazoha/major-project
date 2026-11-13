@@ -138,12 +138,23 @@ def process_lecture_transcription(
         db.commit()
 
         try:
-            # Step 1: Download audio bytes from storage
+            # Step 1: Download audio bytes from storage (original audio retained untouched in storage)
             audio_bytes = storage_service.download_lecture_file(lecture.storage_path)
+
+            # Step 1.5: Preprocess audio to 16 kHz mono 32k MP3 for optimal Whisper ASR
+            chunk_input_bytes = audio_bytes
+            try:
+                chunk_input_bytes = audio_chunking_service.preprocess_audio_bytes(
+                    file_bytes=audio_bytes,
+                    filename=lecture.original_filename,
+                )
+            except Exception:
+                # If preprocessing fails on mock/non-media bytes, proceed with original bytes
+                chunk_input_bytes = audio_bytes
 
             # Step 2: Chunk audio bytes into sequential segments <= 170 seconds
             chunks = audio_chunking_service.chunk_audio_bytes(
-                file_bytes=audio_bytes,
+                file_bytes=chunk_input_bytes,
                 filename=lecture.original_filename
             )
 
