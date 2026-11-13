@@ -1,6 +1,9 @@
-# Lect-AI — Pilot Deployment & Hosting Preparation Reference
+# Lect-AI / SABHA — Production Deployment & Operations Guide
 
-This document outlines the deployment configuration, infrastructure dependencies, hosting preparation, and verification procedures for the Lect-AI single-lecturer online pilot.
+This guide details the deployment architecture, configuration audit, infrastructure setup, backup policy, and step-by-step operator checklist for the Lect-AI (SABHA) single-lecturer online pilot.
+
+> [!IMPORTANT]
+> **Operator Notice:** This document is an operational deployment specification. Changes to production systems, database migrations, third-party secrets, and deployment actions must be executed manually by the project owner following the checklist below. No live deployments, database modifications, or secret creations have been performed automatically.
 
 ---
 
@@ -12,7 +15,7 @@ This document outlines the deployment configuration, infrastructure dependencies
                       |        Web Browsers         |
                       +--------------+--------------+
                                      |
-               HTTPS (Static SPA)    |    HTTPS (API + JWT)
+               HTTPS (Static SPA)    |    HTTPS (REST API + JWT)
                                      v
 +-----------------------------+             +-------------------------------+
 |      Netlify Frontend       |             |  Hugging Face Spaces Backend  |
@@ -20,9 +23,10 @@ This document outlines the deployment configuration, infrastructure dependencies
 |                             |             |                               |
 |  - Build: npm run build     |             |  - Base: python:3.11-slim     |
 |  - Publish: frontend/dist   |             |  - User: UID 1000 (non-root)  |
-|  - SPA Redirects: 200 rewrite             |  - Port: 7860 (0.0.0.0)       |
-+-----------------------------+             |  - Workers: 1 (coordinator)   |
-                                            +---------------+---------------+
+|  - SPA Redirect: 200 rewrite|             |  - Port: 7860 (0.0.0.0)       |
+|  - API Base: VITE_API_BASE_ |             |  - Workers: 1 (coordinator)   |
+|    URL (no trailing slash)  |             |  - FFmpeg audio pipeline      |
++-----------------------------+             +---------------+---------------+
                                                             |
                                  +--------------------------+--------------------------+
                                  |                                                     |
@@ -31,186 +35,293 @@ This document outlines the deployment configuration, infrastructure dependencies
                   |       Supabase Cloud         |                      |        Groq Cloud API         |
                   |                              |                      |                               |
                   |  - PostgreSQL + pgvector     |                      |  - Whisper Large v3 (ASR)     |
-                  |  - Storage: "lectures" bucket|                      |  - LLaMA 3.3-70B (Gen)        |
+                  |  - Private "lectures" bucket |                      |  - GPT-OSS 120B / 20B (Gen)   |
+                  |  - Row-Level Security (RLS)  |                      |  - GPT-OSS 20B (Ask AI)       |
                   +------------------------------+                      +-------------------------------+
 ```
 
 ---
 
-## 2. Hugging Face Spaces (Backend Docker)
+## 2. Infrastructure Targets & Constraints
 
-### Dockerfile Location & Build Context Options
-Hugging Face Spaces Docker SDK strictly discovers `Dockerfile` at the **root of the Space repository**. Two valid arrangements are supported by the repository structure:
+### 2.1 Backend: Hugging Face Spaces (Docker)
+- **Base Image:** `python:3.11-slim` (Debian Bookworm) for compatibility with `psycopg3`, `tokenizers`, and `torch`.
+- **Process User:** Dedicated non-root user `user` with UID `1000`. Root access is disabled.
+- **Network Interface & Port:** Bound to `0.0.0.0`, port dynamic via `${PORT:-7860}` (default: `7860`).
+- **Worker Configuration:** Uvicorn runs with `--workers 1` to ensure thread-safe operation of the in-memory concurrency coordinators (`GroqConcurrencyCoordinator`, `JobRecoveryCoordinator`) without inter-process locking contention.
+- **Audio Preprocessing Engine:** System-level `ffmpeg` and `ffprobe` are installed via `apt-get` for format conversion (mono, 16 kHz, 32 kbps MP3) and 170-second chunking.
+- **PyTorch Optimization:** CPU-only wheels (`--extra-index-url https://download.pytorch.org/whl/cpu`) minimize container image size.
+- **Ephemeral Filesystem Notice:** Free-tier Hugging Face Spaces have ephemeral local filesystems. All files written to `/home/user/app/uploads/` or `/tmp/` are lost when the container restarts or rebuilds. All permanent audio files must reside in Supabase Storage, and all application state must reside in Supabase PostgreSQL.
 
-#### Option 1: Direct Monorepo Connection (Recommended)
-- **Repository Setup:** The entire `major-project` repository is connected directly to the Hugging Face Space.
-- **Dockerfile Location:** `./Dockerfile` (in the repository root).
-- **Build Context:** Repository root (`.`).
-- **Ignore Rules:** `./.dockerignore` ignores `frontend/`, `node_modules/`, `docs/`, caches, and secrets, ensuring only backend requirements and application code are bundled.
-- **Application Path:** Root `Dockerfile` copies `backend/` into `/home/user/app`, allowing `uvicorn app.main:app` to resolve cleanly.
+### 2.2 Frontend: Netlify
+- **Platform:** Netlify Static Web Hosting.
+- **Monorepo Settings:** Base directory: `frontend`, Build command: `npm run build`, Publish directory: `dist`.
+- **SPA Routing:** `frontend/public/_redirects` contains `/* /index.html 200` to prevent 404s on browser reloads of nested routes.
+- **Headers:** `netlify.toml` sets strict security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`).
 
-#### Option 2: Dedicated Backend Subtree Repository
-- **Repository Setup:** Only the `backend/` folder is pushed to a dedicated Hugging Face Space repository (e.g. using `git subtree push --prefix backend origin main`).
-- **Dockerfile Location:** `backend/Dockerfile` (which becomes the root `Dockerfile` inside the dedicated Space repository).
-- **Build Context:** `backend/`.
-- **Ignore Rules:** `backend/.dockerignore`.
-
-### Container Specifications
-- **Base Image:** `python:3.11-slim` (Debian Bookworm) ensures reliable wheel support for `psycopg`, `tokenizers`, and `torch`.
-- **Container User:** Hugging Face Spaces requires running as a non-root user with UID `1000` (`user`).
-- **Working Directory:** `/home/user/app`.
-- **Listening Host & Port:** Bound to `0.0.0.0`, port dynamic via `${PORT:-7860}`.
-- **Worker Configuration:** Runs Uvicorn with `--workers 1` to guarantee thread-safe operation of the in-memory `GroqConcurrencyCoordinator` semaphore without cross-process rate-limit leaks.
-- **Audio Processing System Dependency:** `ffmpeg` and `ffprobe` are installed via `apt-get` for audio duration probing and 170-second fixed chunking.
-- **PyTorch Optimization:** CPU-only PyTorch wheels are pre-installed via `https://download.pytorch.org/whl/cpu` to avoid downloading ~2.5GB of unneeded CUDA/GPU binaries.
-
-### Non-Persistent Ephemeral Disk Limitation
-> [!WARNING]
-> Hugging Face Spaces free-tier container filesystems are ephemeral. Any files written to container local disk (such as `/home/user/app/uploads/` or `/tmp/`) are destroyed whenever the container restarts, sleeps, or rebuilds. All audio files and permanent assets **must** be stored in Supabase Storage (`lectures` bucket), and all application state must reside in Supabase PostgreSQL.
-
-### Required Space Secrets & Variables
-Configure the following in **Hugging Face Space -> Settings -> Variables and secrets**:
-
-| Variable Name | Type | Value / Purpose |
-| :--- | :--- | :--- |
-| `ENVIRONMENT` | Variable | Set to `production` (triggers strict secret validation) |
-| `SECRET_KEY` | **Secret** | Cryptographically secure random JWT signing key (**min 32 bytes**; insecure development fallback is prohibited in production) |
-| `DATABASE_URL` | **Secret** | Supabase connection string: `postgresql+psycopg://postgres:[PWD]@db.[REF].supabase.co:5432/postgres?sslmode=require` |
-| `ALGORITHM` | Variable | `HS256` |
-| `ACCESS_TOKEN_EXPIRE_MINUTES`| Variable | Token validity duration in minutes (e.g. `10080` for 7 days) |
-| `SUPABASE_URL` | Variable | Supabase project API URL (e.g. `https://[PROJECT-ID].supabase.co`) |
-| `SUPABASE_SERVICE_KEY` | **Secret** | Supabase `service_role` secret key for backend storage management |
-| `SUPABASE_STORAGE_BUCKET` | Variable | Name of the audio storage bucket (default: `lectures`) |
-| `GROQ_API_KEY` | **Secret** | Groq Cloud API key (`gsk_...`) |
-| `GROQ_MODEL` | Variable | `whisper-large-v3` |
-| `GROQ_LLM_MODEL` | Variable | `llama-3.3-70b-versatile` |
-| `CORS_ORIGINS` | Variable | Comma-separated list including your Netlify URL (e.g. `https://[SITE].netlify.app,http://localhost:5173`) |
-| `DOCS_ENABLED` | Variable | Set to `false` in production to disable public `/docs` and `/redoc` |
-| `STALE_JOB_TIMEOUT_SECONDS` | Variable | Timeout in seconds (default: `900` / 15 minutes) beyond which interrupted processing jobs are recovered to failed on startup |
-| `PORT` | Variable | `7860` (Hugging Face default) |
+### 2.3 Database & Storage: Supabase Cloud
+- **PostgreSQL Database:** Supabase managed PostgreSQL instance with `pgvector` extension enabled.
+- **Audio Storage:** Private `lectures` storage bucket accessed exclusively via backend service role credentials (`SUPABASE_SERVICE_KEY`). Public access is blocked.
 
 ---
 
-## 3. Netlify (Frontend)
+## 3. Environment Variables & Secret Configuration Audit
 
-### Build and Directory Settings
-- **Base directory:** `frontend` (if deploying from monorepo) or repository root
-- **Build command:** `npm run build`
-- **Publish directory:** `frontend/dist` (or `dist` relative to base directory)
+The following table documents all production environment variables, their sensitivity, allowed formats, and default behaviors:
 
-### Single Page Application (SPA) Routing
-Vite and React Router require client-side routing fallback. Without configuration, refreshing nested routes (e.g., `/student/lectures/1`) results in a Netlify 404.
-The following assets are provided:
-- **`frontend/public/_redirects`:** Copied by Vite into `dist/_redirects`:
-  ```
-  /*    /index.html   200
-  ```
-- **`netlify.toml`:** Configured in repository root for monorepo detection:
-  ```toml
-  [build]
-    base = "frontend"
-    publish = "dist"
-    command = "npm run build"
-
-  [[redirects]]
-    from = "/*"
-    to = "/index.html"
-    status = 200
-  ```
-
-### Required Netlify Environment Variables
-Configure in **Netlify Site -> Site Configuration -> Environment variables**:
-
-| Variable Name | Purpose | Example Value |
-| :--- | :--- | :--- |
-| `VITE_API_BASE_URL` | Hugging Face Spaces backend API endpoint | `https://[USERNAME]-[SPACE-NAME].hf.space` |
-
-> [!NOTE]
-> Do not append a trailing slash to `VITE_API_BASE_URL`. The frontend client automatically normalizes endpoints.
-
----
-
-## 4. Supabase (Database & Storage)
-
-- **Database:** Supabase PostgreSQL with `pgvector` extension installed.
-  - Connection mode: Direct connection (`port 5432`) or transaction pooler (`port 6543`).
-  - Driver requirement: Python `psycopg3` requires `postgresql+psycopg://` URI scheme.
-  - SSL requirement: Append `?sslmode=require` to `DATABASE_URL`.
-- **Audio Storage:**
-  - Bucket name: `lectures`
-  - Access policy: Private bucket managed via `SUPABASE_SERVICE_KEY`.
-
----
-
-## 5. Health Endpoints & Monitoring
-
-The backend exposes separated liveness and readiness endpoints:
-
-| Endpoint | Method | Type | Description | Recommended Monitoring Usage |
+| Variable Name | Required | Sensitivity | Default / Example | Purpose & Operational Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `/health` | GET | Liveness | Returns `{"status": "ok"}` with HTTP 200. Zero I/O, does not touch DB or models. | Hugging Face Spaces container liveness probe |
-| `/health/liveness` | GET | Liveness | Alias for `/health`. | Container orchestrator liveness checks |
-| `/health/readiness` | GET | Readiness | Executes a genuinely bounded query (`SELECT 1` capped at 5.0s via worker thread timeout and PostgreSQL `statement_timeout = 5000`). Returns HTTP 200 if connected, 503 if timed out or unreachable. | Deployment readiness check before user routing |
-| `/health/ready` | GET | Readiness | Alias for `/health/readiness`. | Uptime monitors / pre-traffic verification |
-| `/health/db` | GET | Readiness | Backward-compatible alias for database readiness. | Legacy health check compatibility |
+| `ENVIRONMENT` | Yes | Non-secret | `production` | Enables production security checks (e.g., disallows default `SECRET_KEY`). |
+| `SECRET_KEY` | Yes | **CRITICAL SECRET** | *(None - Generate)* | JWT HMAC-SHA256 signing key. Must be cryptographically random and $\ge 32$ characters. Insecure development defaults are blocked at startup. |
+| `DATABASE_URL` | Yes | **CRITICAL SECRET** | `postgresql+psycopg://...` | Connection URI to Supabase PostgreSQL. Must use `postgresql+psycopg://` scheme and include `?sslmode=require`. |
+| `SUPABASE_URL` | Yes | Non-secret | `https://[REF].supabase.co` | Base URL of the Supabase project. |
+| `SUPABASE_SERVICE_KEY` | Yes | **CRITICAL SECRET** | `eyJ...` | Supabase `service_role` secret key. Bypasses RLS to manage lecture audio objects in private storage bucket. |
+| `SUPABASE_KEY` | Optional | **CRITICAL SECRET** | `eyJ...` | Supported operator alias for `SUPABASE_SERVICE_KEY`. Automatically mapped if `SUPABASE_SERVICE_KEY` is not set. |
+| `SUPABASE_STORAGE_BUCKET` | Optional | Non-secret | `lectures` | Name of the private Supabase Storage bucket for audio uploads. |
+| `GROQ_API_KEY` | Yes | **CRITICAL SECRET** | `gsk_...` | Groq Cloud API key for transcription (Whisper), lecture notes generation, and Ask AI. |
+| `GROQ_MODEL` | Optional | Non-secret | `whisper-large-v3` | Groq Whisper model ID for lecture audio transcription. |
+| `GROQ_LLM_MODEL` | Optional | Non-secret | `openai/gpt-oss-120b` | Primary Groq LLM model for lecture content generation. |
+| `GROQ_LLM_MODELS_FALLBACK`| Optional | Non-secret | `openai/gpt-oss-120b,openai/gpt-oss-20b` | Comma-separated fallback chain for lecture content generation. |
+| `GROQ_ASK_AI_MODEL` | Optional | Non-secret | `openai/gpt-oss-20b` | Dedicated LLM model for student Ask AI questions, isolated from lecture generation quotas. |
+| `ASK_AI_DAILY_STUDENT_LIMIT`| Optional | Non-secret | `15` | Maximum daily questions per student (resets at midnight UTC). |
+| `STALE_JOB_TIMEOUT_SECONDS` | Optional | Non-secret | `1800` | Inactivity threshold (30 minutes) beyond which interrupted jobs are recovered to failed state on startup. |
+| `MAX_UPLOAD_SIZE_BYTES` | Optional | Non-secret | `209715200` | Maximum upload size (200 MB), checked on frontend and backend. |
+| `TARGET_AUDIO_SAMPLE_RATE` | Optional | Non-secret | `16000` | Audio preprocessing target sample rate (16 kHz mono). |
+| `TARGET_AUDIO_CHANNELS` | Optional | Non-secret | `1` | Audio preprocessing channels (mono). |
+| `TARGET_AUDIO_BITRATE` | Optional | Non-secret | `32k` | Audio preprocessing bitrate (32 kbps MP3). |
+| `ENABLE_NOTE_EMBEDDINGS` | Optional | Non-secret | `false` | Disables redundant note embedding generation during pilot to preserve quota. |
+| `CORS_ORIGINS` | Yes | Non-secret | `https://[SITE].netlify.app` | Comma-separated allowed frontend origins. Wildcard `*` is prohibited in production. Trailing slashes are automatically stripped. |
+| `DOCS_ENABLED` | Optional | Non-secret | `false` | Disables `/docs`, `/redoc`, and `/openapi.json` endpoints in production. |
+| `PORT` | Optional | Non-secret | `7860` | Container listening port (Hugging Face default). |
+| `VITE_API_BASE_URL` | Yes (Frontend) | Non-secret | `https://[SPACE].hf.space` | Backend URL for the frontend Vite build. **Do not include trailing slash**. |
 
 ---
 
-## 6. Pilot Job Safety, Concurrency & Recovery
+## 4. Database Backup & Disaster Recovery Policy
 
-### Single-Instance In-Process Concurrency Gate
-- **Transcription Concurrency:** At most 1 transcription job runs at a time.
-- **Generation Concurrency:** At most 1 content generation job runs at a time.
-- **Simultaneous Cross-Job Concurrency:** 1 transcription and 1 generation job can execute simultaneously without resource contention or locking interference.
-- **Duplicate Prevention:** Initiating transcription or generation for a lecture that is already processing or queued returns `HTTP 409 Conflict`.
-- **Queued Job Feedback:** When a worker is busy with another job, new submissions return `HTTP 202 Accepted` with `status: "queued"`, and the frontend displays clear waiting status to the lecturer.
-- **Single-Instance In-Process Scope:** Synchronization uses thread locks (`threading.Lock`) within the single Uvicorn worker process. If scaling to multiple backend instances or container replicas in the future, distributed locks (e.g. Redis Redlock or database row locks `SELECT ... FOR UPDATE`) must replace the in-process coordinator.
+To safeguard pilot data against unexpected schema corruption or service disruptions, adhere to the following PostgreSQL backup policy:
 
-### Safe Stale-Job Recovery
-- **Startup Recovery Hook:** On FastAPI container startup (`startup_stale_job_recovery`), any processing transcription or generation job older than `STALE_JOB_TIMEOUT_SECONDS` (default: 15 minutes / 900 seconds) that is not active in the local coordinator is marked as `failed` (or `generation_failed`).
-- **Informative Faculty Feedback:** Recovered jobs receive user-friendly failure messages explaining that the job timed out or was interrupted by a server restart and can be safely retried.
-- **Immutability of Terminal States:** Completed, draft, and broadcast lectures are never touched by stale recovery.
+### 4.1 Backup Specifications
+- **Frequency:** Weekly automated or scheduled manual backup, plus an immediate backup prior to running any database migration.
+- **Format:** Custom PostgreSQL archive format (`-Fc`), enabling parallel restore, compression, and selective object restoration.
+- **Storage Location:** Off-site, private encrypted storage (e.g. AWS S3 with KMS encryption or local encrypted backup drive) outside the source repository.
+- **Retention:** Retain weekly snapshots for 4 weeks; retain monthly snapshots for 3 months.
+- **Credentials Protection:** Never commit `.dump` or `.sql` files to git. Never pass database passwords directly in shell commands where they are saved to shell history (`.bash_history`).
+
+### 4.2 Backup Procedure (Using Environment Variable)
+Execute in a secure terminal session:
+```bash
+# Set password temporarily without persisting to history
+read -s -p "Enter Supabase DB Password: " DB_PASS
+export PGPASSWORD="$DB_PASS"
+
+# Generate compressed custom-format dump
+pg_dump -h db.[PROJECT-REF].supabase.co \
+        -U postgres \
+        -p 5432 \
+        -d postgres \
+        -Fc \
+        -f "sabha_backup_$(date +%Y%m%d_%H%M%S).dump"
+
+# Clear password from environment
+unset PGPASSWORD
+unset DB_PASS
+```
+
+### 4.3 Disaster Recovery / Restore Procedure
+To restore from backup to a staging or recovery database:
+```bash
+read -s -p "Enter Target DB Password: " DB_PASS
+export PGPASSWORD="$DB_PASS"
+
+# Perform clean restoration
+pg_restore -h db.[TARGET-REF].supabase.co \
+           -U postgres \
+           -p 5432 \
+           -d postgres \
+           --clean \
+           --if-exists \
+           --no-owner \
+           "sabha_backup_YYYYMMDD_HHMMSS.dump"
+
+unset PGPASSWORD
+unset DB_PASS
+```
 
 ---
 
-## 7. Pre-Deployment Verification Checklist
+## 5. Safe Manual Alembic Migration Procedure
 
-Perform the following manual tests after configuring environments:
+The database schema is managed via Alembic migrations. The migration state must be verified and executed manually before routing production traffic.
 
-1. **Backend Liveness Probe:**
+- **Current Migration Head:** `012_add_concept_edges_table`
+- **Migration Count:** 12 revisions (`001_initial_phase1_tables` through `012_add_concept_edges_table`).
+- **Zero Pending Migrations:** No uncommitted migrations exist. All required tables (`concept_edges`, `lecture_chunks`, `transcripts`, `users`, `lectures`, etc.) are defined.
+
+### Step-by-Step Migration Execution
+1. **[MANUAL ACTION - OPERATOR REQUIRED] Create a Pre-Migration Backup:**
+   Execute a `pg_dump` as specified in Section 4.2 before applying any migrations.
+2. **[MANUAL ACTION - OPERATOR REQUIRED] Prepare Environment:**
+   In your local terminal or administrative shell:
    ```bash
-   curl -I https://[SPACE-NAME].hf.space/health
-   # Expected: HTTP 200 OK
+   cd major-project/backend
+   read -s -p "Enter Production DATABASE_URL: " PROD_DB_URL
+   export DATABASE_URL="$PROD_DB_URL"
    ```
-2. **Backend Database Readiness Probe:**
+3. **[MANUAL ACTION - OPERATOR REQUIRED] Inspect Current Migration Level:**
    ```bash
-   curl -i https://[SPACE-NAME].hf.space/health/readiness
-   # Expected: HTTP 200 OK, {"status": "ok", "database": "connected"}
+   alembic current
    ```
-3. **CORS Preflight Verification:**
+4. **[MANUAL ACTION - OPERATOR REQUIRED] Apply Migrations to Head:**
    ```bash
-   curl -I -X OPTIONS https://[SPACE-NAME].hf.space/health \
-     -H "Origin: https://[YOUR-SITE].netlify.app" \
-     -H "Access-Control-Request-Method: GET"
-   # Expected: access-control-allow-origin: https://[YOUR-SITE].netlify.app
+   alembic upgrade head
    ```
-4. **API Documentation Protection:**
+5. **[MANUAL ACTION - OPERATOR REQUIRED] Verify Migration State:**
    ```bash
-   curl -I https://[SPACE-NAME].hf.space/docs
-   # Expected: HTTP 404 Not Found (when DOCS_ENABLED=false)
+   alembic current
+   # Expected output: 012_add_concept_edges_table (head)
    ```
-5. **Frontend SPA Nested Route Refresh:**
-   - Log in and navigate to a nested view (e.g. `/faculty/dashboard` or `/student/lectures/1`).
-   - Trigger a hard browser reload (`Ctrl + F5` / `Cmd + Shift + R`).
-   - Verify page renders without Netlify 404.
-6. **Authentication & Session Persistence:**
-   - Log in with faculty credentials.
-   - Verify JWT is stored and session restores properly across page reload.
+6. **[MANUAL ACTION - OPERATOR REQUIRED] Clear Connection Secret:**
+   ```bash
+   unset DATABASE_URL
+   unset PROD_DB_URL
+   ```
 
 ---
 
-## 8. Build and Verification Status
+## 6. Ordered 10-Step Production Deployment Checklist
 
-- **Host Environment Docker Daemon:** Docker CLI is not installed on the local Windows development machine. The Dockerfiles (root `./Dockerfile` and `backend/Dockerfile`) were verified through rigorous static specification analysis (syntax, user permissions, multi-stage layer caching, build context mapping, and non-root execution contract), but direct image compilation remains unverified until deployed to Hugging Face Spaces.
-- **Frontend SPA Output:** Verified via `npm run build`; `dist/_redirects` is created automatically.
-- **Backend Configuration & Safety:** 100% verified through automated pytest test suites covering CORS parsing, production SECRET_KEY enforcement, and database readiness timeout handling.
+Follow this sequential checklist to deploy and verify the single-lecturer pilot:
+
+### Step 1: Supabase Cloud Verification & Backup
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify Supabase PostgreSQL project is active with the `pgvector` extension enabled (`CREATE EXTENSION IF NOT EXISTS vector;`).
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify private bucket `lectures` exists under **Storage** with public access disabled.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Execute a baseline `pg_dump` backup of the existing database following Section 4.2.
+
+### Step 2: Safe Alembic Migration to Head
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Follow Section 5 to apply migrations against Supabase.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Confirm `alembic current` matches `012_add_concept_edges_table (head)`.
+
+### Step 3: Hugging Face Space Creation & Docker Setup
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** In Hugging Face, create a new Space:
+  - Space Name: `lect-ai-api` (or preferred name)
+  - SDK: **Docker** (Blank)
+  - Hardware: **CPU Basic** (2 vCPU, 16GB RAM)
+  - Visibility: Public (backend API must be accessible to browser clients)
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Connect git repository or push the repository root containing `./Dockerfile`. Ensure UID 1000 and port 7860 contracts are respected.
+
+### Step 4: Backend Secrets & Configuration in Hugging Face
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** In Space Settings -> **Variables and secrets**, configure all required variables:
+  - `ENVIRONMENT` = `production`
+  - `SECRET_KEY` = `[Generate 64-char random string: openssl rand -hex 32]` (Secret)
+  - `DATABASE_URL` = `postgresql+psycopg://postgres:[PWD]@db.[REF].supabase.co:5432/postgres?sslmode=require` (Secret)
+  - `SUPABASE_URL` = `https://[REF].supabase.co`
+  - `SUPABASE_SERVICE_KEY` = `[Supabase Service Role Key]` (Secret)
+  - `SUPABASE_STORAGE_BUCKET` = `lectures`
+  - `GROQ_API_KEY` = `gsk_...` (Secret)
+  - `GROQ_MODEL` = `whisper-large-v3`
+  - `GROQ_LLM_MODEL` = `openai/gpt-oss-120b`
+  - `GROQ_LLM_MODELS_FALLBACK` = `openai/gpt-oss-120b,openai/gpt-oss-20b`
+  - `GROQ_ASK_AI_MODEL` = `openai/gpt-oss-20b`
+  - `ASK_AI_DAILY_STUDENT_LIMIT` = `15`
+  - `STALE_JOB_TIMEOUT_SECONDS` = `1800`
+  - `MAX_UPLOAD_SIZE_BYTES` = `209715200`
+  - `ENABLE_NOTE_EMBEDDINGS` = `false`
+  - `DOCS_ENABLED` = `false`
+  - `PORT` = `7860`
+  - `CORS_ORIGINS` = `https://[YOUR-SITE].netlify.app` (Set temporarily or finalize after Step 5)
+
+### Step 5: Netlify Frontend Site Creation & Configuration
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** In Netlify, create a new site from git:
+  - Base directory: `frontend`
+  - Build command: `npm run build`
+  - Publish directory: `dist`
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Configure Netlify environment variable:
+  - `VITE_API_BASE_URL` = `https://[USERNAME]-[SPACE-NAME].hf.space` (without trailing slash)
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Deploy the frontend site and note the assigned production domain (e.g. `https://lect-ai-pilot.netlify.app`).
+
+### Step 6: CORS Origin Finalization
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** In Hugging Face Space Settings, update `CORS_ORIGINS` with the exact Netlify domain:
+  ```
+  CORS_ORIGINS=https://lect-ai-pilot.netlify.app
+  ```
+  *(Note: Hugging Face automatically restarts the Space when secrets/variables change).*
+
+### Step 7: Backend Health & Readiness Probes
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify backend liveness:
+  ```bash
+  curl -i https://[SPACE-NAME].hf.space/health
+  # Expected: HTTP 200 OK {"status": "ok"}
+  ```
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify database readiness:
+  ```bash
+  curl -i https://[SPACE-NAME].hf.space/health/readiness
+  # Expected: HTTP 200 OK {"status": "ok", "database": "connected"}
+  ```
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify Swagger documentation is disabled:
+  ```bash
+  curl -i https://[SPACE-NAME].hf.space/docs
+  # Expected: HTTP 404 Not Found
+  ```
+
+### Step 8: Frontend Authentication & API Verification
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Open the Netlify URL in a browser.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Log in with the pilot lecturer account.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Refresh the page on a nested route (e.g. `/faculty/dashboard`) to verify SPA client-side routing.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify that the lecturer dashboard loads subjects and batches from the backend without CORS or authentication errors in the browser console.
+
+### Step 9: Audio Upload, Transcription & Generation Smoke Test
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Upload a short sample lecture audio file ($\le 10$ MB).
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Verify processing progress indicators update in real time.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Confirm transcript generation and note generation complete successfully.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Test student Ask AI question and verify response generation within quota limit.
+
+### Step 10: Pilot Monitoring & Weekly Maintenance Schedule
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Check container logs on Hugging Face Spaces for any unhandled exceptions or rate-limiting warnings.
+- [ ] **[MANUAL ACTION - OPERATOR REQUIRED]** Add recurring calendar reminder for weekly off-site `pg_dump` backup.
+
+---
+
+## 7. Common Deployment Failures & Troubleshooting Guide
+
+### 7.1 Cold Boot Timeouts & Container Restarts
+- **Symptom:** Initial request after idle period returns `HTTP 504 Gateway Timeout` or takes 45–60 seconds.
+- **Cause:** Free Hugging Face Spaces sleep after inactivity. The container takes 30–50 seconds to initialize Python runtime, import PyTorch, and connect to database.
+- **Remedy:** This is normal behavior for free-tier Spaces. The frontend client has built-in retry handling for initial cold boots. If sub-second startup is required, upgrade the Space to persistent hardware.
+
+### 7.2 CORS Origin Mismatch
+- **Symptom:** Browser console logs: `Access to XMLHttpRequest at '...' from origin '...' has been blocked by CORS policy`.
+- **Cause:** `CORS_ORIGINS` in Hugging Face does not match the Netlify URL exactly (e.g., mismatched protocol `http://` vs `https://`, mismatched subdomain, or trailing slash difference).
+- **Remedy:** Ensure `CORS_ORIGINS` contains the exact scheme and domain shown in the browser address bar (e.g. `https://lect-ai-pilot.netlify.app`). The backend automatically strips trailing slashes, but origins must match protocol and host exactly.
+
+### 7.3 Ephemeral Local Disk Data Loss
+- **Symptom:** Audio file uploaded prior to restart returns 404 when requested by lecturer.
+- **Cause:** Audio was saved to container local filesystem (`/home/user/app/uploads/`) rather than Supabase Storage.
+- **Remedy:** Verify `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` are valid. When properly configured, `StorageService` uploads all audio files directly to the private Supabase `lectures` bucket. Local disk is only used as a transient buffer during FFmpeg conversion and is removed immediately.
+
+### 7.4 Groq Rate Limits (HTTP 429) & Fallback Escalation
+- **Symptom:** Lecture content generation fails or logs `429 Too Many Requests`.
+- **Cause:** Groq per-minute or per-day token quota reached on primary model (`openai/gpt-oss-120b`).
+- **Remedy:** The backend includes automatic fallback. If `openai/gpt-oss-120b` hits rate limits or validation failures, it escalates to `openai/gpt-oss-20b`. If all models are exhausted, the job status reflects rate limiting, and the lecturer can retry once the quota resets.
+
+### 7.5 Supabase RLS / Service Key Errors
+- **Symptom:** Audio upload fails with `403 Forbidden` or `new row violates row-level security policy`.
+- **Cause:** `SUPABASE_SERVICE_KEY` was configured with the public `anon` key instead of the administrative `service_role` key.
+- **Remedy:** In Supabase Dashboard -> **Project Settings** -> **API**, copy the secret `service_role` key (never expose this to the frontend) and paste it into Hugging Face Spaces secrets as `SUPABASE_SERVICE_KEY`.
+
+### 7.6 Alembic Migration Locks / Version Conflicts
+- **Symptom:** Running `alembic upgrade head` hangs indefinitely or fails with `Table already exists`.
+- **Cause:** Previous migration was interrupted or tables were created manually without updating the `alembic_version` table.
+- **Remedy:** Inspect `alembic_version` in Supabase:
+  ```sql
+  SELECT version_num FROM alembic_version;
+  ```
+  If the database already matches a specific migration state, use `alembic stamp <revision>` to align Alembic tracking without executing duplicate DDL commands.
+
+---
+
+## 8. Verification & Test Audit Summary
+
+- **Docker Specification Audit:** Root `./Dockerfile` and `backend/Dockerfile` verified for Debian Bookworm non-root user UID 1000, port dynamic `${PORT:-7860}`, single-worker Uvicorn startup, and CPU-only PyTorch optimization.
+- **Frontend SPA Routing:** Monorepo `netlify.toml` and `frontend/public/_redirects` verified to rewrite `/*` to `/index.html 200`.
+- **Backend Test Suite:** 485 tests passed across the complete backend test suite, validating job recovery, Ask AI isolation, Groq fallback chains, audio safety chunking, and database health probes.

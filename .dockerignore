@@ -18,6 +18,9 @@ backend/.env
 backend/.env.*
 frontend/.env
 frontend/.env.*
+*.pem
+*.key
+*.cert
 
 # Python Virtual Environments & Caches
 .venv/

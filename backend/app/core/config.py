@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     # Supabase Storage Settings
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_KEY: str = ""
+    SUPABASE_KEY: str = ""  # Operator-friendly alias for SUPABASE_SERVICE_KEY
     SUPABASE_STORAGE_BUCKET: str = "lectures"
 
     # Groq ASR & LLM Settings
@@ -109,6 +110,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":
+        # Resolve SUPABASE_KEY alias if SUPABASE_SERVICE_KEY is empty
+        if not self.SUPABASE_SERVICE_KEY and self.SUPABASE_KEY:
+            self.SUPABASE_SERVICE_KEY = self.SUPABASE_KEY
+
         is_production = self.ENVIRONMENT.lower() in ("production", "prod")
         insecure_fallbacks = [
             "sabha-secret-key-phase1-backend-dev-mode-32bytes",

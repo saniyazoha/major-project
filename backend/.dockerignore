@@ -6,6 +6,9 @@
 .env
 .env.*
 *.env
+*.pem
+*.key
+*.cert
 
 # Python virtual environments & caches
 .venv/
