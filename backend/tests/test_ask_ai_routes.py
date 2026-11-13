@@ -102,8 +102,8 @@ def ask_ai_setup():
     # Completed Transcript for broadcast lecture
     transcript_completed = Transcript(
         lecture_id=lec_broadcast.id,
-        raw_text="Raw lecture transcript about CPU scheduling.",
-        corrected_text="Corrected lecture transcript about round robin scheduling.",
+        raw_text="Raw lecture transcript about CPU scheduling. It covers round robin, preemption, paging, virtual memory, SJF, and semaphores.",
+        corrected_text="Corrected lecture transcript about round robin scheduling. It covers CPU scheduling, preemption, paging, virtual memory, SJF, and semaphore synchronization in operating systems.",
         status="completed",
     )
     session.add(transcript_completed)
@@ -321,7 +321,7 @@ def test_ask_ai_falls_back_to_raw_transcript_when_corrected_is_none(ask_ai_setup
     with patch("app.services.generation_service.call_groq_llm", mock_llm):
         res = client.post(
             f"/lectures/{lec_id}/ask-ai",
-            json={"question": "Explain raw transcript"},
+            json={"question": "Explain CPU scheduling from raw transcript"},
             headers=headers,
         )
 
