@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     GROQ_ASK_AI_MODEL: str = "openai/gpt-oss-20b"
     ASK_AI_DAILY_STUDENT_LIMIT: int = 15
 
+    # Job Concurrency & Stale Recovery Settings
+    STALE_JOB_TIMEOUT_SECONDS: int = 900
+
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")
 

@@ -559,6 +559,7 @@ function FacultyLectureDetails() {
   ===================================================== */
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isGenerationQueued, setIsGenerationQueued] = useState(false);
   const [generationError, setGenerationError] = useState(null);
   const [packageLoaded, setPackageLoaded] = useState(false);
 
@@ -801,16 +802,25 @@ function FacultyLectureDetails() {
     if (!lectureId || isGenerating) return;
 
     setIsGenerating(true);
+    setIsGenerationQueued(false);
     setGenerationError(null);
 
     try {
-      await apiClient.post(`/lectures/${lectureId}/generate`);
+      const resp = await apiClient.post(`/lectures/${lectureId}/generate`);
+      if (resp && resp.status === "queued") {
+        setIsGenerationQueued(true);
+      }
       // 202 Accepted, polling will pick up status transition
     } catch (err) {
       setIsGenerating(false);
+      setIsGenerationQueued(false);
       if (err.status === 409) {
         if (err.message && err.message.toLowerCase().includes("transcript")) {
           setGenerationError("Transcript must be completed before generating content.");
+        } else if (err.message && (err.message.toLowerCase().includes("in progress") || err.message.toLowerCase().includes("queued"))) {
+          // Already running or queued on the server
+          setIsGenerating(true);
+          setGenerationError(null);
         } else {
           apiClient
             .get(`/lectures/${lectureId}`)
@@ -851,11 +861,13 @@ function FacultyLectureDetails() {
 
           if (currentStatus === "draft" || currentStatus === "broadcast") {
             setIsGenerating(false);
+            setIsGenerationQueued(false);
             setGenerationError(null);
             if (intervalId) clearInterval(intervalId);
             fetchGeneratedPackage(lectureId);
           } else if (currentStatus === "generation_failed") {
             setIsGenerating(false);
+            setIsGenerationQueued(false);
             setGenerationError(
               lecData.generation_error_message || "LLM content generation failed."
             );
@@ -865,6 +877,7 @@ function FacultyLectureDetails() {
           if (!isMounted) return;
           setGenerationError(err.message || "Error polling generation status");
           setIsGenerating(false);
+          setIsGenerationQueued(false);
           if (intervalId) clearInterval(intervalId);
         }
       }, 2500);
@@ -888,9 +901,13 @@ function FacultyLectureDetails() {
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
             <RefreshCw size={36} className="animate-spin" style={{ color: "#1f6feb" }} />
           </div>
-          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Generating AI Learning Package...</h3>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>
+            {isGenerationQueued ? "Content Generation Queued (Waiting for Active Job)..." : "Generating AI Learning Package..."}
+          </h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
-            Groq AI is analyzing the transcript to generate structured Notes, Flashcards, Quiz questions, and Glossary terms. This takes 15–30 seconds.
+            {isGenerationQueued
+              ? "Another generation job is currently running on the server. Your generation will start automatically as soon as the active job completes."
+              : "Groq AI is analyzing the transcript to generate structured Notes, Flashcards, Quiz questions, and Glossary terms. This takes 15–30 seconds."}
           </p>
         </div>
       );
@@ -1039,18 +1056,22 @@ function FacultyLectureDetails() {
     setTranscriptError(null);
 
     try {
-      await apiClient.post(`/lectures/${lectureId}/transcribe`);
-      setTranscriptStatus("processing");
+      const resp = await apiClient.post(`/lectures/${lectureId}/transcribe`);
+      setTranscriptStatus(resp?.status === "queued" ? "queued" : "processing");
     } catch (err) {
       if (err.status === 409) {
-        try {
-          const data = await apiClient.get(`/lectures/${lectureId}/transcript`);
-          setRealTranscript(data);
-          setTranscriptStatus(data.status || "completed");
-          const segs = parseTranscriptToSegments(data);
-          setTranscriptSegments(segs);
-        } catch (fetchErr) {
-          setTranscriptError(err.message || "Transcription conflict.");
+        if (err.message && (err.message.toLowerCase().includes("in progress") || err.message.toLowerCase().includes("queued"))) {
+          setTranscriptStatus("processing");
+        } else {
+          try {
+            const data = await apiClient.get(`/lectures/${lectureId}/transcript`);
+            setRealTranscript(data);
+            setTranscriptStatus(data.status || "completed");
+            const segs = parseTranscriptToSegments(data);
+            setTranscriptSegments(segs);
+          } catch (fetchErr) {
+            setTranscriptError(err.message || "Transcription conflict.");
+          }
         }
       } else {
         setTranscriptError(
@@ -1353,15 +1374,20 @@ function FacultyLectureDetails() {
       );
     }
 
-    if (transcriptStatus === "processing") {
+    if (transcriptStatus === "processing" || transcriptStatus === "queued") {
+      const isQueued = transcriptStatus === "queued";
       return (
         <div className="card" style={{ marginTop: 18, padding: 40, textAlign: "center" }}>
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
             <RefreshCw size={36} className="animate-spin" style={{ color: "#1687c9" }} />
           </div>
-          <h3 style={{ fontSize: 18, marginBottom: 8 }}>Transcribing Lecture Audio...</h3>
+          <h3 style={{ fontSize: 18, marginBottom: 8 }}>
+            {isQueued ? "Transcription Queued (Waiting for Active Job)..." : "Transcribing Lecture Audio..."}
+          </h3>
           <p className="muted" style={{ maxWidth: 520, margin: "0 auto", fontSize: 13, lineHeight: 1.6 }}>
-            Audio is being transcribed using Groq AI. This usually takes a few seconds. The page updates automatically when complete.
+            {isQueued
+              ? "Another transcription is currently in progress. Your transcription job will start automatically once the previous job finishes."
+              : "Audio is being transcribed using Groq AI. This usually takes a few seconds. The page updates automatically when complete."}
           </p>
         </div>
       );

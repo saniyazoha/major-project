@@ -4,7 +4,9 @@ from collections import defaultdict
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
+from app.services.job_service import default_job_coordinator
 from app.db.session import get_db
 from app.api.dependencies import get_current_user, require_faculty, require_student
 from app.schemas.lecture import LectureResponse
@@ -237,11 +239,47 @@ def trigger_transcription(
             detail="Transcript already completed; re-transcription not supported in this phase",
         )
 
+    if (transcript and transcript.status == "processing") or default_job_coordinator.is_transcription_active(lecture_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A transcription job for this lecture is already in progress or queued.",
+        )
+
+    job_status, reject_reason = default_job_coordinator.register_transcription(lecture_id)
+    if job_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reject_reason or "A transcription job for this lecture is already in progress or queued.",
+        )
+
+    try:
+        if not transcript:
+            transcript = Transcript(
+                lecture_id=lecture_id,
+                status="processing",
+            )
+            db.add(transcript)
+        else:
+            transcript.status = "processing"
+            transcript.error_message = None
+            transcript.updated_at = func.now()
+        db.commit()
+    except Exception:
+        default_job_coordinator.unregister_transcription(lecture_id)
+        raise
+
     background_tasks.add_task(
         transcript_processing_service.process_lecture_transcription,
         db,
         lecture_id,
     )
+
+    if job_status == "queued":
+        return {
+            "lecture_id": lecture_id,
+            "status": "queued",
+            "message": "Transcription job queued behind active job",
+        }
     return {"lecture_id": lecture_id, "status": "processing"}
 
 
@@ -281,12 +319,46 @@ def trigger_generation(
             detail=f"Generation not allowed for lecture in status '{lecture.status}'",
         )
 
+    if lecture.status == "processing_generation" or default_job_coordinator.is_generation_active(lecture_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A content generation job for this lecture is already in progress or queued.",
+        )
+
+    job_status, reject_reason = default_job_coordinator.register_generation(lecture_id)
+    if job_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reject_reason or "A content generation job for this lecture is already in progress or queued.",
+        )
+
+    try:
+        lecture.status = "processing_generation"
+        lecture.generation_error_message = None
+        if transcript:
+            transcript.updated_at = func.now()
+        db.commit()
+    except Exception:
+        default_job_coordinator.unregister_generation(lecture_id)
+        raise
+
     background_tasks.add_task(
         generation_service.process_lecture_generation,
         db,
         lecture_id,
     )
-    return {"lecture_id": lecture_id, "message": "Generation task initiated successfully"}
+
+    if job_status == "queued":
+        return {
+            "lecture_id": lecture_id,
+            "status": "queued",
+            "message": "Generation job queued behind active job",
+        }
+    return {
+        "lecture_id": lecture_id,
+        "status": "processing",
+        "message": "Generation task initiated successfully",
+    }
 
 
 @router.post("/{lecture_id}/broadcast", response_model=LectureResponse, status_code=status.HTTP_200_OK)

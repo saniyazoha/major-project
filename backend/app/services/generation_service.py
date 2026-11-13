@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from typing import Optional, List, Dict, Any, Callable, Tuple, Union
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.lecture import Lecture
 from app.models.transcript import Transcript
@@ -1848,214 +1849,229 @@ def process_lecture_generation(
     sleeper: Callable[[float], None] = time.sleep,
 ) -> Lecture:
     """Orchestrate multi-segment LLM content generation and atomic persistence for a lecture."""
-    # When backoff_seconds is 0.0 (typically in tests), default pacing to 0.0 unless explicitly specified
-    effective_pacing = inter_segment_delay if inter_segment_delay is not None else (
-        DEFAULT_INTER_SEGMENT_DELAY if backoff_seconds > 0 else 0.0
-    )
+    from app.services.job_service import default_job_coordinator
+    with default_job_coordinator.acquire_generation_gate(lecture_id):
+        if not getattr(db, "is_active", True):
+            from app.db.session import SessionLocal
+            db = SessionLocal()
 
-    lecture = db.query(Lecture).filter(Lecture.id == lecture_id).first()
-    if not lecture:
-        raise GenerationError(f"Lecture with ID {lecture_id} not found")
-
-    # Precondition: generation allowed only when Lecture.status is 'uploaded' or 'generation_failed'
-    if lecture.status in ("draft", "broadcast"):
-        raise GenerationError(f"Generation not allowed for lecture {lecture_id} in status '{lecture.status}'")
-
-    transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
-    if not transcript or transcript.status != "completed":
-        raise GenerationError(f"Transcript is missing or not completed for lecture {lecture_id}")
-
-    # Select source text using exact rule
-    source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
-    if source_text is None or not source_text.strip():
-        raise GenerationError(f"No usable transcript source text available for lecture {lecture_id}")
-
-    # Segment source text deterministically
-    segments = segment_transcript_into_topics(source_text)
-    if not segments:
-        raise GenerationError(f"Failed to segment transcript text into topics for lecture {lecture_id}")
-
-    # In-memory accumulators
-    notes_parts: List[str] = []
-    all_flashcards: List[Dict[str, str]] = []
-    all_quizzes: List[Dict[str, Any]] = []
-    all_glossary: List[Dict[str, str]] = []
-
-    try:
-        # Pre-check daily quota before any expensive processing
-        default_groq_coordinator.check_daily_quota()
-
-        models_used_list: List[str] = []
-        total_segments = len(segments)
-        for idx, seg in enumerate(segments):
-            # Inter-segment request pacing between successive segments
-            if idx > 0 and effective_pacing > 0:
-                logger.info(
-                    f"Pacing generation: waiting {effective_pacing:.2f}s before segment {idx + 1}/{total_segments}"
-                )
-                sleeper(effective_pacing)
-
-            prompt = build_topic_segment_prompt(seg["text"], segment_index=idx, total_segments=total_segments)
-
-            try:
-                response_text, model_used, usage_dict, parsed_data = call_groq_llm_with_fallback(
-                    prompt=prompt,
-                    sleeper=sleeper,
-                    coordinator=default_groq_coordinator,
-                    circuit_breaker=default_circuit_breaker,
-                    validate_fn=parse_and_validate_generation_json,
-
-                )
-            except Exception as e:
-                logger.error(f"Fallback generation failed for segment {idx + 1}/{total_segments}: {str(e)}")
-                raise GenerationError(
-                    f"Generation failed for segment {idx + 1}/{total_segments} after attempting fallback models: {str(e)}"
-                ) from e
-
-            # Record token usage per provider call
-            default_usage_tracker.record_call_usage(
-                lecture_id=lecture.id,
-                model=model_used,
-                usage_dict=usage_dict,
-                segment_index=idx,
-            )
-            models_used_list.append(model_used)
-
-            # Collect results in memory
-            if parsed_data.get("notes_markdown", "").strip():
-                notes_parts.append(parsed_data["notes_markdown"].strip())
-
-            all_flashcards.extend(parsed_data.get("flashcards", []))
-            all_quizzes.extend(parsed_data.get("quizzes", []))
-            all_glossary.extend(parsed_data.get("glossary", []))
-
-        # ALL segments succeeded! Perform single atomic DB transaction
-        # Clear pre-existing generated items for repeat generation support
-        db.query(Note).filter(Note.lecture_id == lecture.id).delete(synchronize_session="fetch")
-        db.query(Flashcard).filter(Flashcard.lecture_id == lecture.id).delete(synchronize_session="fetch")
-        db.query(Quiz).filter(Quiz.lecture_id == lecture.id).delete(synchronize_session="fetch")
-        db.query(Glossary).filter(Glossary.lecture_id == lecture.id).delete(synchronize_session="fetch")
-        db.query(NoteEmbedding).filter(NoteEmbedding.lecture_id == lecture.id).delete(synchronize_session="fetch")
-        db.flush()
-
-        # Construct single Note row (summary generation retired; persist empty string for NOT NULL compatibility)
-        combined_notes = "\n\n---\n\n".join(notes_parts) if notes_parts else "No notes generated."
-        note_obj = Note(
-            lecture_id=lecture.id,
-            markdown_content=combined_notes,
-            summary_text="",
-        )
-        db.add(note_obj)
-
-        # Construct Flashcard rows
-        for card in all_flashcards:
-            fc_obj = Flashcard(
-                lecture_id=lecture.id,
-                question=card["question"],
-                answer=card["answer"],
-            )
-            db.add(fc_obj)
-
-        # Construct Quiz rows
-        for q in all_quizzes:
-            options_val = q["options"]
-            options_str = json.dumps(options_val) if isinstance(options_val, list) else str(options_val)
-            quiz_obj = Quiz(
-                lecture_id=lecture.id,
-                question=q["question"],
-                options_json=options_str,
-                correct_answer=q["correct_answer"],
-                explanation=q.get("explanation"),
-            )
-            db.add(quiz_obj)
-
-        # Construct Glossary rows
-        for item in all_glossary:
-            g_obj = Glossary(
-                lecture_id=lecture.id,
-                term=item["term"],
-                definition=item["definition"],
-            )
-            db.add(g_obj)
-
-        # 1. Auto-Glossary Accumulation into subject_glossary
-        subject_glossary_service.upsert_subject_glossary_terms(db, lecture.subject_id, all_glossary)
-
-        # 2. Generate Note Embeddings for Semantic Search
-        chunks_to_embed = notes_parts if notes_parts else [combined_notes]
-        search_service.create_note_embeddings_for_lecture(db, lecture.id, lecture.subject_id, chunks_to_embed)
-
-        # 3. Extract Concept Edges for Knowledge Graph
-        concept_extraction_service.extract_and_save_concept_edges(
-            db, lecture.id, lecture.subject_id, all_glossary, combined_notes
+        # When backoff_seconds is 0.0 (typically in tests), default pacing to 0.0 unless explicitly specified
+        effective_pacing = inter_segment_delay if inter_segment_delay is not None else (
+            DEFAULT_INTER_SEGMENT_DELAY if backoff_seconds > 0 else 0.0
         )
 
-        # Attach runtime model identifier and token usage tracking
-        primary_model = models_used_list[-1] if models_used_list else settings.GROQ_LLM_MODEL
-        lecture_usage = default_usage_tracker.get_lecture_usage(lecture.id)
-        lecture.model_used = primary_model
-        lecture.token_usage = lecture_usage
-
-        # Update Lecture status to draft & clear error message
-        lecture.status = "draft"
-        lecture.generation_error_message = None
-
-        db.commit()
-        db.refresh(lecture)
-        logger.info(
-            f"Lecture {lecture.id} generation completed successfully. "
-            f"Model used: '{primary_model}'. Total tokens: {lecture_usage.get('total_tokens') if lecture_usage else 'N/A'}"
-        )
-        return lecture
-
-    except Exception as e:
-        db.rollback()
-        # Ensure failure state update persists separately without leaving partial rows
         lecture = db.query(Lecture).filter(Lecture.id == lecture_id).first()
-        if lecture:
-            lecture.status = "generation_failed"
-            # Format clean, differentiated user-facing error message
-            cause = e.__cause__ if e.__cause__ else e
-            if isinstance(cause, DailyQuotaExceededError) or isinstance(e, DailyQuotaExceededError):
-                c = cause if isinstance(cause, DailyQuotaExceededError) else e
-                metric_name = getattr(c, "metric", "TPD") or "TPD"
-                limit_val = getattr(c, "limit", None)
-                remaining_dur = format_duration(getattr(c, "retry_delay_seconds", None))
-                limit_str = f" (Limit: {limit_val:,})" if limit_val else ""
-                lecture.generation_error_message = (
-                    f"AI provider daily token quota exceeded{limit_str}. "
-                    f"Daily quota resets in approximately {remaining_dur}. "
-                    f"Please try again after the reset."
+        if not lecture:
+            raise GenerationError(f"Lecture with ID {lecture_id} not found")
+
+        # Precondition: generation allowed only when Lecture.status is 'uploaded', 'generation_failed', or 'processing_generation'
+        if lecture.status in ("draft", "broadcast"):
+            raise GenerationError(f"Generation not allowed for lecture {lecture_id} in status '{lecture.status}'")
+
+        # Mark status as processing_generation if not already set
+        if lecture.status != "processing_generation":
+            lecture.status = "processing_generation"
+            lecture.generation_error_message = None
+            if lecture.transcript:
+                lecture.transcript.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(lecture)
+
+        transcript = db.query(Transcript).filter(Transcript.lecture_id == lecture_id).first()
+        if not transcript or transcript.status != "completed":
+            raise GenerationError(f"Transcript is missing or not completed for lecture {lecture_id}")
+
+        # Select source text using exact rule
+        source_text = select_source_text(transcript.corrected_text, transcript.raw_text)
+        if source_text is None or not source_text.strip():
+            raise GenerationError(f"No usable transcript source text available for lecture {lecture_id}")
+
+        # Segment source text deterministically
+        segments = segment_transcript_into_topics(source_text)
+        if not segments:
+            raise GenerationError(f"Failed to segment transcript text into topics for lecture {lecture_id}")
+
+        # In-memory accumulators
+        notes_parts: List[str] = []
+        all_flashcards: List[Dict[str, str]] = []
+        all_quizzes: List[Dict[str, Any]] = []
+        all_glossary: List[Dict[str, str]] = []
+
+        try:
+            # Pre-check daily quota before any expensive processing
+            default_groq_coordinator.check_daily_quota()
+
+            models_used_list: List[str] = []
+            total_segments = len(segments)
+            for idx, seg in enumerate(segments):
+                # Inter-segment request pacing between successive segments
+                if idx > 0 and effective_pacing > 0:
+                    logger.info(
+                        f"Pacing generation: waiting {effective_pacing:.2f}s before segment {idx + 1}/{total_segments}"
+                    )
+                    sleeper(effective_pacing)
+
+                prompt = build_topic_segment_prompt(seg["text"], segment_index=idx, total_segments=total_segments)
+
+                try:
+                    response_text, model_used, usage_dict, parsed_data = call_groq_llm_with_fallback(
+                        prompt=prompt,
+                        sleeper=sleeper,
+                        coordinator=default_groq_coordinator,
+                        circuit_breaker=default_circuit_breaker,
+                        validate_fn=parse_and_validate_generation_json,
+
+                    )
+                except Exception as e:
+                    logger.error(f"Fallback generation failed for segment {idx + 1}/{total_segments}: {str(e)}")
+                    raise GenerationError(
+                        f"Generation failed for segment {idx + 1}/{total_segments} after attempting fallback models: {str(e)}"
+                    ) from e
+
+                # Record token usage per provider call
+                default_usage_tracker.record_call_usage(
+                    lecture_id=lecture.id,
+                    model=model_used,
+                    usage_dict=usage_dict,
+                    segment_index=idx,
                 )
-            elif is_rate_limit_error(cause) or is_rate_limit_error(e):
-                limit_info = classify_rate_limit(cause)
-                if limit_info.get("is_daily") or (
-                    limit_info.get("retry_delay") and limit_info["retry_delay"] > MAX_TRANSIENT_RETRY_WAIT_SECONDS
-                ):
-                    metric_name = limit_info.get("metric", "TPD")
-                    limit_val = limit_info.get("limit")
-                    remaining_dur = format_duration(limit_info.get("retry_delay"))
+                models_used_list.append(model_used)
+
+                # Collect results in memory
+                if parsed_data.get("notes_markdown", "").strip():
+                    notes_parts.append(parsed_data["notes_markdown"].strip())
+
+                all_flashcards.extend(parsed_data.get("flashcards", []))
+                all_quizzes.extend(parsed_data.get("quizzes", []))
+                all_glossary.extend(parsed_data.get("glossary", []))
+
+            # ALL segments succeeded! Perform single atomic DB transaction
+            # Clear pre-existing generated items for repeat generation support
+            db.query(Note).filter(Note.lecture_id == lecture.id).delete(synchronize_session="fetch")
+            db.query(Flashcard).filter(Flashcard.lecture_id == lecture.id).delete(synchronize_session="fetch")
+            db.query(Quiz).filter(Quiz.lecture_id == lecture.id).delete(synchronize_session="fetch")
+            db.query(Glossary).filter(Glossary.lecture_id == lecture.id).delete(synchronize_session="fetch")
+            db.query(NoteEmbedding).filter(NoteEmbedding.lecture_id == lecture.id).delete(synchronize_session="fetch")
+            db.flush()
+
+            # Construct single Note row (summary generation retired; persist empty string for NOT NULL compatibility)
+            combined_notes = "\n\n---\n\n".join(notes_parts) if notes_parts else "No notes generated."
+            note_obj = Note(
+                lecture_id=lecture.id,
+                markdown_content=combined_notes,
+                summary_text="",
+            )
+            db.add(note_obj)
+
+            # Construct Flashcard rows
+            for card in all_flashcards:
+                fc_obj = Flashcard(
+                    lecture_id=lecture.id,
+                    question=card["question"],
+                    answer=card["answer"],
+                )
+                db.add(fc_obj)
+
+            # Construct Quiz rows
+            for q in all_quizzes:
+                options_val = q["options"]
+                options_str = json.dumps(options_val) if isinstance(options_val, list) else str(options_val)
+                quiz_obj = Quiz(
+                    lecture_id=lecture.id,
+                    question=q["question"],
+                    options_json=options_str,
+                    correct_answer=q["correct_answer"],
+                    explanation=q.get("explanation"),
+                )
+                db.add(quiz_obj)
+
+            # Construct Glossary rows
+            for item in all_glossary:
+                g_obj = Glossary(
+                    lecture_id=lecture.id,
+                    term=item["term"],
+                    definition=item["definition"],
+                )
+                db.add(g_obj)
+
+            # 1. Auto-Glossary Accumulation into subject_glossary
+            subject_glossary_service.upsert_subject_glossary_terms(db, lecture.subject_id, all_glossary)
+
+            # 2. Generate Note Embeddings for Semantic Search
+            chunks_to_embed = notes_parts if notes_parts else [combined_notes]
+            search_service.create_note_embeddings_for_lecture(db, lecture.id, lecture.subject_id, chunks_to_embed)
+
+            # 3. Extract Concept Edges for Knowledge Graph
+            concept_extraction_service.extract_and_save_concept_edges(
+                db, lecture.id, lecture.subject_id, all_glossary, combined_notes
+            )
+
+            # Attach runtime model identifier and token usage tracking
+            primary_model = models_used_list[-1] if models_used_list else settings.GROQ_LLM_MODEL
+            lecture_usage = default_usage_tracker.get_lecture_usage(lecture.id)
+            lecture.model_used = primary_model
+            lecture.token_usage = lecture_usage
+
+            # Update Lecture status to draft & clear error message
+            lecture.status = "draft"
+            lecture.generation_error_message = None
+
+            db.commit()
+            db.refresh(lecture)
+            logger.info(
+                f"Lecture {lecture.id} generation completed successfully. "
+                f"Model used: '{primary_model}'. Total tokens: {lecture_usage.get('total_tokens') if lecture_usage else 'N/A'}"
+            )
+            return lecture
+
+        except Exception as e:
+            db.rollback()
+            # Ensure failure state update persists separately without leaving partial rows
+            lecture = db.query(Lecture).filter(Lecture.id == lecture_id).first()
+            if lecture:
+                lecture.status = "generation_failed"
+                # Format clean, differentiated user-facing error message
+                cause = e.__cause__ if e.__cause__ else e
+                if isinstance(cause, DailyQuotaExceededError) or isinstance(e, DailyQuotaExceededError):
+                    c = cause if isinstance(cause, DailyQuotaExceededError) else e
+                    metric_name = getattr(c, "metric", "TPD") or "TPD"
+                    limit_val = getattr(c, "limit", None)
+                    remaining_dur = format_duration(getattr(c, "retry_delay_seconds", None))
                     limit_str = f" (Limit: {limit_val:,})" if limit_val else ""
                     lecture.generation_error_message = (
                         f"AI provider daily token quota exceeded{limit_str}. "
                         f"Daily quota resets in approximately {remaining_dur}. "
                         f"Please try again after the reset."
                     )
-                else:
+                elif is_rate_limit_error(cause) or is_rate_limit_error(e):
+                    limit_info = classify_rate_limit(cause)
+                    if limit_info.get("is_daily") or (
+                        limit_info.get("retry_delay") and limit_info["retry_delay"] > MAX_TRANSIENT_RETRY_WAIT_SECONDS
+                    ):
+                        metric_name = limit_info.get("metric", "TPD")
+                        limit_val = limit_info.get("limit")
+                        remaining_dur = format_duration(limit_info.get("retry_delay"))
+                        limit_str = f" (Limit: {limit_val:,})" if limit_val else ""
+                        lecture.generation_error_message = (
+                            f"AI provider daily token quota exceeded{limit_str}. "
+                            f"Daily quota resets in approximately {remaining_dur}. "
+                            f"Please try again after the reset."
+                        )
+                    else:
+                        lecture.generation_error_message = (
+                            f"AI provider temporary rate limit exceeded ({str(cause)}). "
+                            f"Please wait a moment and retry."
+                        )
+                elif isinstance(cause, GroqJsonValidationError) or isinstance(e, GroqJsonValidationError) or is_json_validation_error(cause):
+                    c = cause if isinstance(cause, GroqJsonValidationError) else e
                     lecture.generation_error_message = (
-                        f"AI provider temporary rate limit exceeded ({str(cause)}). "
-                        f"Please wait a moment and retry."
+                        f"AI model response failed JSON schema validation: {str(c)}. "
+                        f"Please retry generation."
                     )
-            elif isinstance(cause, GroqJsonValidationError) or isinstance(e, GroqJsonValidationError) or is_json_validation_error(cause):
-                c = cause if isinstance(cause, GroqJsonValidationError) else e
-                lecture.generation_error_message = (
-                    f"AI model response failed JSON schema validation: {str(c)}. "
-                    f"Please retry generation."
-                )
-            elif "invalid api key" in str(cause).lower() or "invalid api key" in str(e).lower() or "authentication failure" in str(cause).lower():
-                lecture.generation_error_message = str(cause) if "invalid api key" in str(cause).lower() else str(e)
-            else:
-                lecture.generation_error_message = str(e)
-            db.commit()
+                elif "invalid api key" in str(cause).lower() or "invalid api key" in str(e).lower() or "authentication failure" in str(cause).lower():
+                    lecture.generation_error_message = str(cause) if "invalid api key" in str(cause).lower() else str(e)
+                else:
+                    lecture.generation_error_message = str(e)
+                db.commit()
 
-        raise GenerationError(f"Generation orchestration failed for lecture {lecture_id}: {str(e)}") from e
+            raise GenerationError(f"Generation orchestration failed for lecture {lecture_id}: {str(e)}") from e

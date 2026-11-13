@@ -86,6 +86,7 @@ Configure the following in **Hugging Face Space -> Settings -> Variables and sec
 | `GROQ_LLM_MODEL` | Variable | `llama-3.3-70b-versatile` |
 | `CORS_ORIGINS` | Variable | Comma-separated list including your Netlify URL (e.g. `https://[SITE].netlify.app,http://localhost:5173`) |
 | `DOCS_ENABLED` | Variable | Set to `false` in production to disable public `/docs` and `/redoc` |
+| `STALE_JOB_TIMEOUT_SECONDS` | Variable | Timeout in seconds (default: `900` / 15 minutes) beyond which interrupted processing jobs are recovered to failed on startup |
 | `PORT` | Variable | `7860` (Hugging Face default) |
 
 ---
@@ -155,7 +156,24 @@ The backend exposes separated liveness and readiness endpoints:
 
 ---
 
-## 6. Pre-Deployment Verification Checklist
+## 6. Pilot Job Safety, Concurrency & Recovery
+
+### Single-Instance In-Process Concurrency Gate
+- **Transcription Concurrency:** At most 1 transcription job runs at a time.
+- **Generation Concurrency:** At most 1 content generation job runs at a time.
+- **Simultaneous Cross-Job Concurrency:** 1 transcription and 1 generation job can execute simultaneously without resource contention or locking interference.
+- **Duplicate Prevention:** Initiating transcription or generation for a lecture that is already processing or queued returns `HTTP 409 Conflict`.
+- **Queued Job Feedback:** When a worker is busy with another job, new submissions return `HTTP 202 Accepted` with `status: "queued"`, and the frontend displays clear waiting status to the lecturer.
+- **Single-Instance In-Process Scope:** Synchronization uses thread locks (`threading.Lock`) within the single Uvicorn worker process. If scaling to multiple backend instances or container replicas in the future, distributed locks (e.g. Redis Redlock or database row locks `SELECT ... FOR UPDATE`) must replace the in-process coordinator.
+
+### Safe Stale-Job Recovery
+- **Startup Recovery Hook:** On FastAPI container startup (`startup_stale_job_recovery`), any processing transcription or generation job older than `STALE_JOB_TIMEOUT_SECONDS` (default: 15 minutes / 900 seconds) that is not active in the local coordinator is marked as `failed` (or `generation_failed`).
+- **Informative Faculty Feedback:** Recovered jobs receive user-friendly failure messages explaining that the job timed out or was interrupted by a server restart and can be safely retried.
+- **Immutability of Terminal States:** Completed, draft, and broadcast lectures are never touched by stale recovery.
+
+---
+
+## 7. Pre-Deployment Verification Checklist
 
 Perform the following manual tests after configuring environments:
 
@@ -191,7 +209,7 @@ Perform the following manual tests after configuring environments:
 
 ---
 
-## 7. Build and Verification Status
+## 8. Build and Verification Status
 
 - **Host Environment Docker Daemon:** Docker CLI is not installed on the local Windows development machine. The Dockerfiles (root `./Dockerfile` and `backend/Dockerfile`) were verified through rigorous static specification analysis (syntax, user permissions, multi-stage layer caching, build context mapping, and non-root execution contract), but direct image compilation remains unverified until deployed to Hugging Face Spaces.
 - **Frontend SPA Output:** Verified via `npm run build`; `dist/_redirects` is created automatically.

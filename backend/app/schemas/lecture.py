@@ -14,6 +14,7 @@ class LectureResponse(BaseModel):
     file_size: int
     storage_path: str
     status: str
+    generation_error_message: Optional[str] = None
     created_at: datetime
     doubt_count: Optional[int] = None
     pending_doubt_count: Optional[int] = None
