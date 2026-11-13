@@ -209,6 +209,10 @@ def process_lecture_transcription(
                                 adj_seg["end"] = round(chunk_start + adj_seg["end"], 3)
                             all_segments.append(adj_seg)
 
+                # Heartbeat: update transcript.updated_at after each chunk finishes
+                transcript.updated_at = func.now()
+                db.commit()
+
             # Step 4: Combine text in chunk order and serialize offset segments
             combined_transcript = " ".join(chunk_texts)
             serialized_timestamps = json.dumps(all_segments) if all_segments else None

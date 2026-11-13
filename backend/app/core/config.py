@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     ASK_AI_DAILY_STUDENT_LIMIT: int = 15
 
     # Job Concurrency & Stale Recovery Settings
-    STALE_JOB_TIMEOUT_SECONDS: int = 900
+    STALE_JOB_TIMEOUT_SECONDS: int = 1800
 
     # Local Storage Settings (Fallback / Dev)
     UPLOAD_DIR: str = os.path.join(BASE_DIR, "uploads")

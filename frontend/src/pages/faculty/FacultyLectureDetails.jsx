@@ -928,11 +928,11 @@ function FacultyLectureDetails() {
               type="button"
               className="primary-action-button"
               onClick={handleTriggerGeneration}
-              disabled={isGenerating}
+              disabled={isGenerating || isGenerationQueued}
               style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
             >
-              <RefreshCw size={15} />
-              Retry Generation
+              <RefreshCw size={15} className={isGenerating ? "animate-spin" : ""} />
+              {isGenerating ? "Retrying Generation..." : "Retry Generation"}
             </button>
           </div>
         </div>
@@ -1457,18 +1457,22 @@ function FacultyLectureDetails() {
               type="button"
               className="primary-action-button"
               onClick={handleTriggerTranscribe}
-              disabled={isTranscribeLoading}
+              disabled={
+                isTranscribeLoading ||
+                transcriptStatus === "processing" ||
+                transcriptStatus === "queued"
+              }
               style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
             >
               {isTranscribeLoading ? (
                 <>
                   <RefreshCw size={15} className="animate-spin" />
-                  Retrying...
+                  Retrying Transcription...
                 </>
               ) : (
                 <>
-                  <FileText size={15} />
-                  Start Transcription
+                  <RefreshCw size={15} />
+                  Retry Transcription
                 </>
               )}
             </button>

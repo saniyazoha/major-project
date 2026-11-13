@@ -1945,6 +1945,11 @@ def process_lecture_generation(
                 all_quizzes.extend(parsed_data.get("quizzes", []))
                 all_glossary.extend(parsed_data.get("glossary", []))
 
+                # Heartbeat: update transcript.updated_at after each topic segment finishes
+                if transcript:
+                    transcript.updated_at = func.now()
+                    db.commit()
+
             # ALL segments succeeded! Perform single atomic DB transaction
             # Clear pre-existing generated items for repeat generation support
             db.query(Note).filter(Note.lecture_id == lecture.id).delete(synchronize_session="fetch")

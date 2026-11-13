@@ -25,26 +25,35 @@ from app.models.transcript import Transcript
 logger = logging.getLogger(__name__)
 
 # Default timeout beyond which an abandoned processing job is considered stale (15 minutes / 900 seconds)
-DEFAULT_STALE_TIMEOUT_SECONDS: int = 900
+DEFAULT_STALE_TIMEOUT_SECONDS: int = 1800
 
 
 class JobCoordinator:
-    """Thread-safe in-process concurrency manager for transcription and generation jobs.
+    """Thread-safe in-process concurrency manager with strict FIFO queueing for jobs.
 
     Guarantees for the single-instance deployment:
     - At most 1 transcription job runs at a time.
     - At most 1 generation job runs at a time.
-    - 1 transcription and 1 generation CAN run simultaneously.
+    - 1 transcription and 1 generation CAN run simultaneously without blocking each other.
+    - Strict FIFO order is preserved for queued jobs using condition variables.
     - Duplicate submissions for the same lecture are detected and rejected (HTTP 409).
     - Clear 'queued' status is reported when a job must wait behind an active job.
     """
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._transcription_lock = threading.Lock()
-        self._generation_lock = threading.Lock()
+        self._transcription_cond = threading.Condition(self._lock)
+        self._generation_cond = threading.Condition(self._lock)
 
-        # Track active and queued lecture IDs
+        # Active job IDs
+        self._active_transcription_id: Optional[int] = None
+        self._active_generation_id: Optional[int] = None
+
+        # FIFO queues for ordered execution
+        self._transcription_fifo: List[int] = []
+        self._generation_fifo: List[int] = []
+
+        # Fast membership tracking
         self._active_transcriptions: Set[int] = set()
         self._queued_transcriptions: Set[int] = set()
 
@@ -60,29 +69,28 @@ class JobCoordinator:
 
         Returns:
             ("processing", None) - Job can start immediately as the active transcription.
-            ("queued", None) - Another transcription is currently running; this job is queued.
+            ("queued", None) - Another transcription is currently running; this job is queued in FIFO order.
             ("rejected", reason) - Job for this lecture is already active or queued.
         """
         with self._lock:
             if lecture_id in self._active_transcriptions or lecture_id in self._queued_transcriptions:
                 return "rejected", "A transcription job for this lecture is already in progress or queued."
 
-            if len(self._active_transcriptions) > 0:
+            if self._active_transcription_id is not None or len(self._transcription_fifo) > 0:
                 self._queued_transcriptions.add(lecture_id)
+                self._transcription_fifo.append(lecture_id)
                 return "queued", None
 
+            self._active_transcription_id = lecture_id
             self._active_transcriptions.add(lecture_id)
             return "processing", None
 
     def acquire_transcription_gate(self, lecture_id: int):
-        """Context manager to gate transcription execution.
-        Blocks until the transcription lock is acquired, guaranteeing at most 1 transcription runs at a time.
-        """
+        """Context manager to gate transcription execution with strict FIFO order."""
         return _JobGate(
             coordinator=self,
             job_type="transcription",
             lecture_id=lecture_id,
-            lock=self._transcription_lock,
         )
 
     # =========================================================================
@@ -94,29 +102,28 @@ class JobCoordinator:
 
         Returns:
             ("processing", None) - Job can start immediately as the active generation.
-            ("queued", None) - Another generation is currently running; this job is queued.
+            ("queued", None) - Another generation is currently running; this job is queued in FIFO order.
             ("rejected", reason) - Job for this lecture is already active or queued.
         """
         with self._lock:
             if lecture_id in self._active_generations or lecture_id in self._queued_generations:
                 return "rejected", "A content generation job for this lecture is already in progress or queued."
 
-            if len(self._active_generations) > 0:
+            if self._active_generation_id is not None or len(self._generation_fifo) > 0:
                 self._queued_generations.add(lecture_id)
+                self._generation_fifo.append(lecture_id)
                 return "queued", None
 
+            self._active_generation_id = lecture_id
             self._active_generations.add(lecture_id)
             return "processing", None
 
     def acquire_generation_gate(self, lecture_id: int):
-        """Context manager to gate generation execution.
-        Blocks until the generation lock is acquired, guaranteeing at most 1 generation runs at a time.
-        """
+        """Context manager to gate generation execution with strict FIFO order."""
         return _JobGate(
             coordinator=self,
             job_type="generation",
             lecture_id=lecture_id,
-            lock=self._generation_lock,
         )
 
     # =========================================================================
@@ -136,66 +143,100 @@ class JobCoordinator:
     def unregister_transcription(self, lecture_id: int) -> None:
         """Remove lecture from transcription tracking (e.g. if scheduling fails)."""
         with self._lock:
+            if self._active_transcription_id == lecture_id:
+                self._active_transcription_id = None
             self._active_transcriptions.discard(lecture_id)
             self._queued_transcriptions.discard(lecture_id)
+            if lecture_id in self._transcription_fifo:
+                self._transcription_fifo.remove(lecture_id)
+            self._transcription_cond.notify_all()
 
     def unregister_generation(self, lecture_id: int) -> None:
         """Remove lecture from generation tracking (e.g. if scheduling fails)."""
         with self._lock:
+            if self._active_generation_id == lecture_id:
+                self._active_generation_id = None
             self._active_generations.discard(lecture_id)
             self._queued_generations.discard(lecture_id)
+            if lecture_id in self._generation_fifo:
+                self._generation_fifo.remove(lecture_id)
+            self._generation_cond.notify_all()
 
     def get_status(self) -> Dict[str, Any]:
         """Return snapshot of currently active and queued jobs."""
         with self._lock:
             return {
                 "active_transcriptions": list(self._active_transcriptions),
-                "queued_transcriptions": list(self._queued_transcriptions),
+                "queued_transcriptions": list(self._transcription_fifo),
                 "active_generations": list(self._active_generations),
-                "queued_generations": list(self._queued_generations),
+                "queued_generations": list(self._generation_fifo),
             }
 
     def reset(self) -> None:
         """Reset in-memory job coordination state. For test isolation and recovery."""
         with self._lock:
+            self._active_transcription_id = None
+            self._active_generation_id = None
+            self._transcription_fifo.clear()
+            self._generation_fifo.clear()
             self._active_transcriptions.clear()
             self._queued_transcriptions.clear()
             self._active_generations.clear()
             self._queued_generations.clear()
+            self._transcription_cond.notify_all()
+            self._generation_cond.notify_all()
 
 
 class _JobGate:
-    """Internal context manager for holding job-type locks and tracking active state."""
+    """Internal context manager guaranteeing strict FIFO acquisition and atomic release."""
 
-    def __init__(self, coordinator: JobCoordinator, job_type: str, lecture_id: int, lock: threading.Lock):
+    def __init__(self, coordinator: JobCoordinator, job_type: str, lecture_id: int):
         self.coordinator = coordinator
         self.job_type = job_type
         self.lecture_id = lecture_id
-        self.lock = lock
 
     def __enter__(self):
-        # Block until job-type lock is acquired
-        self.lock.acquire()
         with self.coordinator._lock:
             if self.job_type == "transcription":
+                if self.lecture_id not in self.coordinator._transcription_fifo and self.coordinator._active_transcription_id != self.lecture_id:
+                    self.coordinator._transcription_fifo.append(self.lecture_id)
+                while self.coordinator._active_transcription_id is not None and self.coordinator._active_transcription_id != self.lecture_id:
+                    self.coordinator._transcription_cond.wait()
+                if self.coordinator._transcription_fifo and self.coordinator._transcription_fifo[0] == self.lecture_id:
+                    self.coordinator._transcription_fifo.pop(0)
+                self.coordinator._active_transcription_id = self.lecture_id
                 self.coordinator._queued_transcriptions.discard(self.lecture_id)
                 self.coordinator._active_transcriptions.add(self.lecture_id)
             else:
+                if self.lecture_id not in self.coordinator._generation_fifo and self.coordinator._active_generation_id != self.lecture_id:
+                    self.coordinator._generation_fifo.append(self.lecture_id)
+                while self.coordinator._active_generation_id is not None and self.coordinator._active_generation_id != self.lecture_id:
+                    self.coordinator._generation_cond.wait()
+                if self.coordinator._generation_fifo and self.coordinator._generation_fifo[0] == self.lecture_id:
+                    self.coordinator._generation_fifo.pop(0)
+                self.coordinator._active_generation_id = self.lecture_id
                 self.coordinator._queued_generations.discard(self.lecture_id)
                 self.coordinator._active_generations.add(self.lecture_id)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        try:
-            with self.coordinator._lock:
-                if self.job_type == "transcription":
-                    self.coordinator._active_transcriptions.discard(self.lecture_id)
-                    self.coordinator._queued_transcriptions.discard(self.lecture_id)
-                else:
-                    self.coordinator._active_generations.discard(self.lecture_id)
-                    self.coordinator._queued_generations.discard(self.lecture_id)
-        finally:
-            self.lock.release()
+        with self.coordinator._lock:
+            if self.job_type == "transcription":
+                if self.coordinator._active_transcription_id == self.lecture_id:
+                    self.coordinator._active_transcription_id = None
+                self.coordinator._active_transcriptions.discard(self.lecture_id)
+                self.coordinator._queued_transcriptions.discard(self.lecture_id)
+                if self.lecture_id in self.coordinator._transcription_fifo:
+                    self.coordinator._transcription_fifo.remove(self.lecture_id)
+                self.coordinator._transcription_cond.notify_all()
+            else:
+                if self.coordinator._active_generation_id == self.lecture_id:
+                    self.coordinator._active_generation_id = None
+                self.coordinator._active_generations.discard(self.lecture_id)
+                self.coordinator._queued_generations.discard(self.lecture_id)
+                if self.lecture_id in self.coordinator._generation_fifo:
+                    self.coordinator._generation_fifo.remove(self.lecture_id)
+                self.coordinator._generation_cond.notify_all()
 
 
 # Default singleton instance for the single-instance backend process

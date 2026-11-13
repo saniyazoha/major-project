@@ -571,3 +571,155 @@ def test_generation_error_message_serialized_in_lecture_response(job_test_setup)
     data = response.json()
     assert data["generation_error_message"] == quota_msg
     assert "Daily quota resets in approximately 4 hour(s)" in data["generation_error_message"]
+
+# =============================================================================
+# 7. Unit 5 Follow-up: FIFO Queue Ordering, Exception Cleanup & Heartbeats
+# =============================================================================
+
+def test_fifo_queue_ordering_strictly_preserved():
+    """Verify that queued jobs are scheduled and executed in strict FIFO order."""
+    coord = JobCoordinator()
+    execution_order = []
+
+    def worker(jid: int, duration: float):
+        coord.register_transcription(jid)
+        with coord.acquire_transcription_gate(jid):
+            time.sleep(duration)
+            execution_order.append(jid)
+
+    t1 = threading.Thread(target=worker, args=(101, 0.08))
+    t2 = threading.Thread(target=worker, args=(102, 0.04))
+    t3 = threading.Thread(target=worker, args=(103, 0.04))
+
+    t1.start()
+    time.sleep(0.01)  # Ensure 101 registers and starts first
+    t2.start()
+    time.sleep(0.01)  # Ensure 102 registers before 103
+    t3.start()
+
+    t1.join()
+    t2.join()
+    t3.join()
+
+    # Must execute in exact registration FIFO order: 101, then 102, then 103
+    assert execution_order == [101, 102, 103]
+    status = coord.get_status()
+    assert status["active_transcriptions"] == []
+    assert status["queued_transcriptions"] == []
+
+
+def test_exception_cleanup_does_not_strand_fifo_queue():
+    """Verify that an exception in an active job cleanly unblocks and advances queued jobs."""
+    coord = JobCoordinator()
+    execution_log = []
+
+    def failing_worker(jid: int):
+        coord.register_generation(jid)
+        try:
+            with coord.acquire_generation_gate(jid):
+                time.sleep(0.04)
+                raise RuntimeError("Simulated unexpected provider crash")
+        except RuntimeError:
+            execution_log.append(f"{jid}_failed")
+
+    def normal_worker(jid: int):
+        coord.register_generation(jid)
+        with coord.acquire_generation_gate(jid):
+            time.sleep(0.04)
+            execution_log.append(f"{jid}_succeeded")
+
+    t1 = threading.Thread(target=failing_worker, args=(201,))
+    t2 = threading.Thread(target=normal_worker, args=(202,))
+
+    t1.start()
+    time.sleep(0.01)
+    t2.start()
+
+    t1.join()
+    t2.join()
+
+    assert execution_log == ["201_failed", "202_succeeded"]
+    status = coord.get_status()
+    assert status["active_generations"] == []
+    assert status["queued_generations"] == []
+
+
+def test_legitimate_long_running_job_with_heartbeat_not_marked_stale(job_test_setup):
+    """Verify that a 50-minute job with continuous progress heartbeats is NOT falsely marked stale."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    started_50m_ago = now - timedelta(minutes=50)
+    heartbeat_5m_ago = now - timedelta(minutes=5)
+
+    # Transcript started 50 mins ago, but heartbeat was touched 5 mins ago
+    t = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=started_50m_ago,
+        updated_at=heartbeat_5m_ago,
+    )
+    session.add(t)
+    session.commit()
+
+    # Threshold is 30 minutes (1800s)
+    result = recover_stale_jobs(session, threshold_seconds=1800, now_utc=now)
+    assert result["recovered_transcriptions"] == []
+    assert result["unmodified_transcriptions"] == [lec1.id]
+
+    session.refresh(t)
+    assert t.status == "processing"  # Untouched!
+
+
+def test_stale_job_without_heartbeat_recovered_after_30_minutes(job_test_setup):
+    """Verify that an abandoned job with no heartbeat for > 30 minutes IS recovered."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    stale_time = now - timedelta(minutes=35)
+
+    t = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=stale_time,
+        updated_at=stale_time,
+    )
+    session.add(t)
+    session.commit()
+
+    result = recover_stale_jobs(session, threshold_seconds=1800, now_utc=now)
+    assert result["recovered_transcriptions"] == [lec1.id]
+
+    session.refresh(t)
+    assert t.status == "failed"
+    assert "timed out or was interrupted" in t.error_message
+
+
+def test_queue_status_inspection_and_unregistration():
+    """Verify get_status returns queued lists in FIFO order and unregister cleans up cleanly."""
+    coord = JobCoordinator()
+
+    # Register 3 transcription jobs
+    s1, _ = coord.register_transcription(10)
+    s2, _ = coord.register_transcription(20)
+    s3, _ = coord.register_transcription(30)
+
+    assert s1 == "processing"
+    assert s2 == "queued"
+    assert s3 == "queued"
+
+    status = coord.get_status()
+    assert status["active_transcriptions"] == [10]
+    assert status["queued_transcriptions"] == [20, 30]
+
+    # Unregister job 20 (e.g. cancelled or scheduling failed)
+    coord.unregister_transcription(20)
+    status2 = coord.get_status()
+    assert status2["queued_transcriptions"] == [30]
+
+    coord.reset()
+    status3 = coord.get_status()
+    assert status3["active_transcriptions"] == []
+    assert status3["queued_transcriptions"] == []
