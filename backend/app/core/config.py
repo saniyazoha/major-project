@@ -32,10 +32,10 @@ class Settings(BaseSettings):
     ASK_AI_DAILY_STUDENT_LIMIT: int = 15
 
     # Job Concurrency & Stale Recovery Settings
-    STALE_JOB_TIMEOUT_SECONDS: int = 1800
+    STALE_JOB_TIMEOUT_SECONDS: int = 300  # 5 minutes (300 seconds) for pilot responsiveness
 
     # Audio Upload & Preprocessing Settings
-    MAX_UPLOAD_SIZE_BYTES: int = 200 * 1024 * 1024  # 200 MB maximum upload size
+    MAX_UPLOAD_SIZE_BYTES: int = 45 * 1024 * 1024  # 45 MB maximum upload size
     TARGET_AUDIO_SAMPLE_RATE: int = 16000           # 16 kHz sample rate optimal for Whisper
     TARGET_AUDIO_CHANNELS: int = 1                  # Mono single channel
     TARGET_AUDIO_BITRATE: str = "32k"               # 32 kbps compressed MP3

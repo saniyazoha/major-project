@@ -1,12 +1,13 @@
 import os
 import logging
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
-from app.services.job_service import default_job_coordinator
+from app.services.job_service import default_job_coordinator, recover_stale_jobs
 from app.db.session import get_db
 from app.api.dependencies import get_current_user, require_faculty, require_student
 from app.schemas.lecture import LectureResponse
@@ -105,12 +106,12 @@ def validate_audio_content(contents: bytes, filename: str) -> None:
             detail="Uploaded file is empty. Please upload a valid audio recording.",
         )
 
-    max_size = getattr(settings, "MAX_UPLOAD_SIZE_BYTES", 200 * 1024 * 1024)
+    max_size = getattr(settings, "MAX_UPLOAD_SIZE_BYTES", 45 * 1024 * 1024)
     if len(contents) > max_size:
         max_mb = max_size // (1024 * 1024)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Uploaded file exceeds maximum allowed size of {max_mb} MB.",
+            detail=f"Uploaded file exceeds maximum allowed size of {max_mb} MB. For best results, record mono audio at approximately 64 kbps.",
         )
 
     # Check for forbidden non-audio / executable / document signatures
@@ -154,11 +155,18 @@ def upload_lecture(
     file_type = file.content_type or f"audio/{ext.lstrip('.')}"
 
     # Delegate storage upload to storage service abstraction
-    storage_path = storage_service.upload_lecture_file(
-        filename=file.filename,
-        file_bytes=contents,
-        content_type=file_type
-    )
+    try:
+        storage_path = storage_service.upload_lecture_file(
+            filename=file.filename,
+            file_bytes=contents,
+            content_type=file_type
+        )
+    except storage_service.StorageError as se:
+        logger.error(f"Storage upload failed for file '{file.filename}': {se}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Storage upload failed: {str(se)}",
+        )
 
     # Create lecture database record
     lecture, error = lecture_service.create_lecture(
@@ -298,6 +306,19 @@ def trigger_transcription(
             detail="Transcript already completed; re-transcription not supported in this phase",
         )
 
+    # Opportunistic stale job recovery: if marked processing in DB but NOT active in coordinator,
+    # check whether it is stale (> 300s since last heartbeat) and recover it immediately.
+    if transcript and transcript.status == "processing":
+        if not default_job_coordinator.is_transcription_active(lecture_id):
+            ref_time = transcript.updated_at or transcript.created_at
+            if ref_time:
+                ref_utc = ref_time if ref_time.tzinfo else ref_time.replace(tzinfo=timezone.utc)
+                now = datetime.now(timezone.utc)
+                timeout = getattr(settings, "STALE_JOB_TIMEOUT_SECONDS", 300)
+                if (now - ref_utc).total_seconds() > timeout:
+                    recover_stale_jobs(db, threshold_seconds=timeout, coordinator=default_job_coordinator)
+                    db.refresh(transcript)
+
     if (transcript and transcript.status == "processing") or default_job_coordinator.is_transcription_active(lecture_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -377,6 +398,23 @@ def trigger_generation(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Generation not allowed for lecture in status '{lecture.status}'",
         )
+
+    # Opportunistic stale job recovery: if marked processing_generation in DB but NOT active in coordinator,
+    # check whether it is stale (> 300s since last heartbeat) and recover it immediately.
+    if lecture.status == "processing_generation":
+        if not default_job_coordinator.is_generation_active(lecture_id):
+            ref_time = (
+                transcript.updated_at
+                if transcript and transcript.updated_at
+                else lecture.created_at
+            )
+            if ref_time:
+                ref_utc = ref_time if ref_time.tzinfo else ref_time.replace(tzinfo=timezone.utc)
+                now = datetime.now(timezone.utc)
+                timeout = getattr(settings, "STALE_JOB_TIMEOUT_SECONDS", 300)
+                if (now - ref_utc).total_seconds() > timeout:
+                    recover_stale_jobs(db, threshold_seconds=timeout, coordinator=default_job_coordinator)
+                    db.refresh(lecture)
 
     if lecture.status == "processing_generation" or default_job_coordinator.is_generation_active(lecture_id):
         raise HTTPException(

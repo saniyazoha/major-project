@@ -24,8 +24,8 @@ from app.models.transcript import Transcript
 
 logger = logging.getLogger(__name__)
 
-# Default timeout beyond which an abandoned processing job is considered stale (15 minutes / 900 seconds)
-DEFAULT_STALE_TIMEOUT_SECONDS: int = 1800
+# Default timeout beyond which an abandoned processing job is considered stale (5 minutes / 300 seconds)
+DEFAULT_STALE_TIMEOUT_SECONDS: int = 300
 
 
 class JobCoordinator:
@@ -278,7 +278,7 @@ def recover_stale_jobs(
     Requirements & Safeguards:
     - Never touch jobs marked 'completed', 'failed', 'draft', or 'broadcast'.
     - Never touch jobs actively running or queued in the coordinator on this instance.
-    - Only recover jobs whose last recorded update is older than threshold_seconds (default 15 mins).
+    - Only recover jobs whose last recorded update is older than threshold_seconds (default 5 mins / 300 seconds).
     - Preserves helpful, user-visible recovery messages for faculty retry.
     """
     timeout = (
@@ -358,3 +358,89 @@ def recover_stale_jobs(
         "unmodified_generations": unmodified_generations,
         "threshold_seconds": timeout,
     }
+
+
+class PeriodicStaleJobSweeper:
+    """Background periodic sweeper that safely detects and recovers interrupted stale jobs.
+
+    Guarantees:
+    - Runs in a background daemon thread at a configurable interval (default 60 seconds).
+    - Checks database for jobs in 'processing' or 'processing_generation' older than threshold.
+    - Always respects the coordinator: actively running jobs on this instance are never touched.
+    - Handles exceptions gracefully and closes sessions cleanly to prevent leaks.
+    """
+
+    def __init__(
+        self,
+        session_factory,
+        interval_seconds: float = 60.0,
+        coordinator: Optional[JobCoordinator] = None,
+        threshold_seconds: Optional[int] = None,
+    ):
+        self.session_factory = session_factory
+        self.interval_seconds = interval_seconds
+        self.coordinator = coordinator or default_job_coordinator
+        self.threshold_seconds = threshold_seconds
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        """Start the background sweep thread if not already running."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="PeriodicStaleJobSweeper",
+            daemon=True,
+        )
+        self._thread.start()
+        logger.info(f"PeriodicStaleJobSweeper started with interval={self.interval_seconds}s")
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Signal the sweeper thread to stop and wait for it to join."""
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+        logger.info("PeriodicStaleJobSweeper stopped")
+
+    def is_running(self) -> bool:
+        """Return True if background sweeper thread is alive."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def sweep_once(self, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+        """Perform a single recovery sweep using a fresh database session."""
+        db: Session = self.session_factory()
+        try:
+            result = recover_stale_jobs(
+                db=db,
+                threshold_seconds=self.threshold_seconds,
+                now_utc=now_utc,
+                coordinator=self.coordinator,
+            )
+            rec_t = len(result.get("recovered_transcriptions", []))
+            rec_g = len(result.get("recovered_generations", []))
+            if rec_t or rec_g:
+                logger.info(
+                    f"Periodic stale job sweep recovered {rec_t} transcriptions, {rec_g} generations."
+                )
+            return result
+        except Exception as e:
+            logger.warning(f"Periodic stale job sweep encountered an error: {e}")
+            return {
+                "recovered_transcriptions": [],
+                "unmodified_transcriptions": [],
+                "recovered_generations": [],
+                "unmodified_generations": [],
+                "error": str(e),
+            }
+        finally:
+            db.close()
+
+    def _run_loop(self) -> None:
+        """Thread loop running sweeps until stop_event is set."""
+        while not self._stop_event.is_set():
+            if self._stop_event.wait(self.interval_seconds):
+                break
+            self.sweep_once()

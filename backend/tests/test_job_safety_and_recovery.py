@@ -35,6 +35,7 @@ from app.main import app
 from app.db.base import Base
 from app.db.session import get_db
 from app.core import security
+from app.core.config import settings
 from app.models.faculty import Faculty
 from app.models.subject import Subject
 from app.models.batch import Batch
@@ -45,6 +46,7 @@ from app.services.job_service import (
     default_job_coordinator,
     recover_stale_jobs,
     DEFAULT_STALE_TIMEOUT_SECONDS,
+    PeriodicStaleJobSweeper,
 )
 from app.services import (
     generation_service,
@@ -755,3 +757,375 @@ def test_fifo_queue_strictly_blocks_out_of_order_acquisition():
 
     # Must be 100, then 101, then 102
     assert execution_order == [100, 101, 102]
+
+
+def test_default_stale_timeout_is_300_seconds():
+    """Verify DEFAULT_STALE_TIMEOUT_SECONDS and config.STALE_JOB_TIMEOUT_SECONDS are 300 seconds (5m)."""
+    assert DEFAULT_STALE_TIMEOUT_SECONDS == 300
+    assert getattr(settings, "STALE_JOB_TIMEOUT_SECONDS", None) == 300
+
+
+def test_stale_transcription_recovered_after_5_minutes_default_threshold(job_test_setup):
+    """Verify transcription older than 5 minutes (300s) is recovered using default threshold."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    stale_time = now - timedelta(seconds=360)  # 6 minutes ago
+
+    t = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=stale_time,
+        updated_at=stale_time,
+    )
+    session.add(t)
+    session.commit()
+
+    # Call with default threshold (no threshold_seconds provided)
+    result = recover_stale_jobs(session, now_utc=now)
+    assert lec1.id in result["recovered_transcriptions"]
+
+    session.refresh(t)
+    assert t.status == "failed"
+    assert "server restart" in t.error_message.lower()
+
+
+def test_stale_generation_recovered_after_5_minutes_default_threshold(job_test_setup):
+    """Verify generation older than 5 minutes (300s) is recovered to generation_failed using default threshold."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    stale_time = now - timedelta(seconds=360)  # 6 minutes ago
+
+    t = Transcript(
+        lecture_id=lec1.id,
+        raw_text="Completed text",
+        status="completed",
+        updated_at=stale_time,
+    )
+    lec1.status = "processing_generation"
+    session.add(t)
+    session.commit()
+
+    # Call with default threshold (no threshold_seconds provided)
+    result = recover_stale_jobs(session, now_utc=now)
+    assert lec1.id in result["recovered_generations"]
+
+    session.refresh(lec1)
+    assert lec1.status == "generation_failed"
+    assert "server restart" in lec1.generation_error_message.lower()
+
+
+def test_active_job_within_5_minutes_not_recovered(job_test_setup):
+    """Verify job with heartbeat within 5 minutes (e.g. 2 minutes ago) is NOT recovered."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    started_20m_ago = now - timedelta(minutes=20)
+    heartbeat_2m_ago = now - timedelta(minutes=2)  # 120s ago < 300s
+
+    t = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=started_20m_ago,
+        updated_at=heartbeat_2m_ago,
+    )
+    session.add(t)
+    session.commit()
+
+    result = recover_stale_jobs(session, now_utc=now)
+    assert result["recovered_transcriptions"] == []
+    assert result["unmodified_transcriptions"] == [lec1.id]
+
+    session.refresh(t)
+    assert t.status == "processing"
+
+
+def test_terminal_and_unaffected_states_preserved_under_5_minute_threshold(job_test_setup):
+    """Verify completed, draft, broadcast, and already failed records older than 5 minutes are unaffected."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    old_time = now - timedelta(minutes=45)
+
+    lec1.status = "broadcast"
+    t = Transcript(
+        lecture_id=lec1.id,
+        raw_text="Permanent transcript",
+        status="completed",
+        created_at=old_time,
+        updated_at=old_time,
+    )
+    session.add(t)
+    session.commit()
+
+    result = recover_stale_jobs(session, now_utc=now)
+    assert result["recovered_transcriptions"] == []
+    assert result["recovered_generations"] == []
+
+    session.refresh(lec1)
+    session.refresh(t)
+    assert lec1.status == "broadcast"
+    assert t.status == "completed"
+
+
+def test_periodic_stale_job_sweeper_lifecycle():
+    """Verify PeriodicStaleJobSweeper start, is_running, and clean stop."""
+    mock_factory = MagicMock()
+    sweeper = PeriodicStaleJobSweeper(
+        session_factory=mock_factory,
+        interval_seconds=10.0,
+    )
+    assert not sweeper.is_running()
+
+    sweeper.start()
+    assert sweeper.is_running()
+
+    sweeper.stop(timeout=2.0)
+    assert not sweeper.is_running()
+
+
+def test_periodic_stale_job_sweeper_sweep_once_execution(job_test_setup):
+    """Verify PeriodicStaleJobSweeper.sweep_once executes recovery and closes session cleanly."""
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+    lec1_id = lec1.id
+
+    now = datetime.now(timezone.utc)
+    stale_time = now - timedelta(seconds=400)
+
+    t = Transcript(
+        lecture_id=lec1_id,
+        status="processing",
+        created_at=stale_time,
+        updated_at=stale_time,
+    )
+    session.add(t)
+    session.commit()
+
+    # Create a separate session factory that uses the same SQLite engine
+    TestingSessionLocal = sessionmaker(bind=session.get_bind(), autocommit=False, autoflush=False)
+
+    coord = JobCoordinator()
+    sweeper = PeriodicStaleJobSweeper(
+        session_factory=TestingSessionLocal,
+        coordinator=coord,
+        threshold_seconds=300,
+    )
+
+    result = sweeper.sweep_once(now_utc=now)
+    assert lec1_id in result["recovered_transcriptions"]
+
+    session.refresh(t)
+    assert t.status == "failed"
+
+
+def test_interrupted_job_initially_younger_than_threshold_recovered_later_while_active_job_protected(job_test_setup):
+    """Verify an interrupted job younger than threshold at restart is untouched at T0,
+    but recovered at T1 when threshold is exceeded, while genuinely active jobs remain protected.
+    """
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+    lec2 = job_test_setup["lec2"]
+
+    now = datetime.now(timezone.utc)
+    # Job 1 was interrupted 2 minutes (120s) before startup
+    t1_time = now - timedelta(seconds=120)
+    t1 = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=t1_time,
+        updated_at=t1_time,
+    )
+
+    # Job 2 is actively running on current instance with coordinator registration
+    coord = JobCoordinator()
+    status, _ = coord.register_transcription(lec2.id)
+    assert status == "processing"
+
+    t2 = Transcript(
+        lecture_id=lec2.id,
+        status="processing",
+        created_at=now - timedelta(seconds=30),
+        updated_at=now - timedelta(seconds=10),
+    )
+    session.add_all([t1, t2])
+    session.commit()
+
+    # SWEEP 1 at T0 (e.g. startup):
+    # Job 1 is 120s old (< 300s threshold) -> NOT recovered
+    # Job 2 is active in coordinator -> NOT recovered
+    sweep_t0 = recover_stale_jobs(session, threshold_seconds=300, now_utc=now, coordinator=coord)
+    assert sweep_t0["recovered_transcriptions"] == []
+    assert lec1.id in sweep_t0["unmodified_transcriptions"]
+    assert lec2.id in sweep_t0["unmodified_transcriptions"]
+
+    session.refresh(t1)
+    session.refresh(t2)
+    assert t1.status == "processing"
+    assert t2.status == "processing"
+
+    # SWEEP 2 at T1 = T0 + 240s (now Job 1 is 120s + 240s = 360s old > 300s):
+    later = now + timedelta(seconds=240)
+    sweep_t1 = recover_stale_jobs(session, threshold_seconds=300, now_utc=later, coordinator=coord)
+
+    # Job 1 is recovered because it is stale (> 300s) and not in coordinator
+    assert lec1.id in sweep_t1["recovered_transcriptions"]
+    session.refresh(t1)
+    assert t1.status == "failed"
+    assert "server restart" in t1.error_message.lower()
+
+    # Job 2 is STILL active in coordinator -> NEVER recovered, remains protected
+    assert lec2.id in sweep_t1["unmodified_transcriptions"]
+    assert lec2.id not in sweep_t1["recovered_transcriptions"]
+    session.refresh(t2)
+    assert t2.status == "processing"
+
+
+def test_interrupted_generation_initially_younger_than_threshold_recovered_later_while_active_job_protected(job_test_setup):
+    """Verify interrupted generation younger than threshold at restart is untouched at T0,
+    recovered at T1, while an active generation job in coordinator remains protected.
+    """
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+    lec2 = job_test_setup["lec2"]
+
+    now = datetime.now(timezone.utc)
+    t1_time = now - timedelta(seconds=100)
+
+    # Lecture 1: interrupted generation (not in coordinator)
+    lec1.status = "processing_generation"
+    tr1 = Transcript(
+        lecture_id=lec1.id,
+        raw_text="Done transcript",
+        status="completed",
+        updated_at=t1_time,
+    )
+
+    # Lecture 2: actively running generation (registered in coordinator)
+    coord = JobCoordinator()
+    status, _ = coord.register_generation(lec2.id)
+    assert status == "processing"
+
+    lec2.status = "processing_generation"
+    tr2 = Transcript(
+        lecture_id=lec2.id,
+        raw_text="Done transcript 2",
+        status="completed",
+        updated_at=now - timedelta(seconds=15),
+    )
+    session.add_all([tr1, tr2])
+    session.commit()
+
+    # SWEEP 1 at T0:
+    sweep_t0 = recover_stale_jobs(session, threshold_seconds=300, now_utc=now, coordinator=coord)
+    assert sweep_t0["recovered_generations"] == []
+    assert lec1.id in sweep_t0["unmodified_generations"]
+    assert lec2.id in sweep_t0["unmodified_generations"]
+
+    session.refresh(lec1)
+    session.refresh(lec2)
+    assert lec1.status == "processing_generation"
+    assert lec2.status == "processing_generation"
+
+    # SWEEP 2 at T1 = T0 + 250s (lec1 elapsed = 350s > 300s):
+    later = now + timedelta(seconds=250)
+    sweep_t1 = recover_stale_jobs(session, threshold_seconds=300, now_utc=later, coordinator=coord)
+
+    assert lec1.id in sweep_t1["recovered_generations"]
+    session.refresh(lec1)
+    assert lec1.status == "generation_failed"
+    assert "server restart" in lec1.generation_error_message.lower()
+
+    # Job 2 active in coordinator -> protected
+    assert lec2.id in sweep_t1["unmodified_generations"]
+    session.refresh(lec2)
+    assert lec2.status == "processing_generation"
+
+
+def test_opportunistic_recovery_on_retry_transcription_when_stale_vs_blocked_when_recent(job_test_setup, monkeypatch):
+    """Verify that retrying transcription for an interrupted stale job (> 300s) opportunistically recovers it,
+    while a recent interrupted job (< 300s) correctly returns HTTP 409 Conflict until it times out.
+    """
+    client = job_test_setup["client"]
+    fac1_headers = job_test_setup["fac1_headers"]
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    recent_time = now - timedelta(seconds=60)  # Only 1 minute ago
+
+    t = Transcript(
+        lecture_id=lec1.id,
+        status="processing",
+        created_at=recent_time,
+        updated_at=recent_time,
+    )
+    session.add(t)
+    session.commit()
+
+    default_job_coordinator.reset()
+
+    # 1. Attempt retry when recent (< 300s) -> Must return 409 Conflict
+    resp_recent = client.post(f"/lectures/{lec1.id}/transcribe", headers=fac1_headers)
+    assert resp_recent.status_code == 409
+    assert "in progress or queued" in resp_recent.json()["detail"]
+
+    # 2. Advance time on record to stale (> 300s ago)
+    t.updated_at = now - timedelta(seconds=400)
+    session.commit()
+
+    mock_add_task = MagicMock()
+    monkeypatch.setattr("fastapi.BackgroundTasks.add_task", mock_add_task)
+
+    resp_stale = client.post(f"/lectures/{lec1.id}/transcribe", headers=fac1_headers)
+    assert resp_stale.status_code == 202
+    assert resp_stale.json()["status"] == "processing"
+
+    default_job_coordinator.reset()
+
+
+def test_opportunistic_recovery_on_retry_generation_when_stale_vs_blocked_when_recent(job_test_setup, monkeypatch):
+    """Verify that retrying generation for an interrupted stale job (> 300s) opportunistically recovers it,
+    while a recent interrupted job (< 300s) returns HTTP 409 Conflict until it times out.
+    """
+    client = job_test_setup["client"]
+    fac1_headers = job_test_setup["fac1_headers"]
+    session = job_test_setup["session"]
+    lec1 = job_test_setup["lec1"]
+
+    now = datetime.now(timezone.utc)
+    recent_time = now - timedelta(seconds=60)
+
+    lec1.status = "processing_generation"
+    t = Transcript(
+        lecture_id=lec1.id,
+        raw_text="Completed transcription for generation test",
+        status="completed",
+        updated_at=recent_time,
+    )
+    session.add(t)
+    session.commit()
+
+    default_job_coordinator.reset()
+
+    # 1. Attempt retry when recent (< 300s) -> Must return 409 Conflict
+    resp_recent = client.post(f"/lectures/{lec1.id}/generate", headers=fac1_headers)
+    assert resp_recent.status_code == 409
+    assert "in progress or queued" in resp_recent.json()["detail"]
+
+    # 2. Advance time on record to stale (> 300s ago)
+    t.updated_at = now - timedelta(seconds=400)
+    session.commit()
+
+    mock_add_task = MagicMock()
+    monkeypatch.setattr("fastapi.BackgroundTasks.add_task", mock_add_task)
+
+    resp_stale = client.post(f"/lectures/{lec1.id}/generate", headers=fac1_headers)
+    assert resp_stale.status_code == 202
+
+    default_job_coordinator.reset()

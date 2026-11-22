@@ -84,8 +84,8 @@ The following table documents all production environment variables, their sensit
 | `GROQ_LLM_MODELS_FALLBACK`| Optional | Non-secret | `openai/gpt-oss-120b,openai/gpt-oss-20b` | Comma-separated fallback chain for lecture content generation. |
 | `GROQ_ASK_AI_MODEL` | Optional | Non-secret | `openai/gpt-oss-20b` | Dedicated LLM model for student Ask AI questions, isolated from lecture generation quotas. |
 | `ASK_AI_DAILY_STUDENT_LIMIT`| Optional | Non-secret | `15` | Maximum daily questions per student (resets at midnight UTC). |
-| `STALE_JOB_TIMEOUT_SECONDS` | Optional | Non-secret | `1800` | Inactivity threshold (30 minutes) beyond which interrupted jobs are recovered to failed state on startup. |
-| `MAX_UPLOAD_SIZE_BYTES` | Optional | Non-secret | `209715200` | Maximum upload size (200 MB), checked on frontend and backend. |
+| `STALE_JOB_TIMEOUT_SECONDS` | Optional | Non-secret | `300` | Inactivity threshold (5 minutes / 300 seconds) beyond which interrupted jobs are recovered to failed state on startup. |
+| `MAX_UPLOAD_SIZE_BYTES` | Optional | Non-secret | `47185920` | Maximum upload size (45 MB), checked on frontend and backend. |
 | `TARGET_AUDIO_SAMPLE_RATE` | Optional | Non-secret | `16000` | Audio preprocessing target sample rate (16 kHz mono). |
 | `TARGET_AUDIO_CHANNELS` | Optional | Non-secret | `1` | Audio preprocessing channels (mono). |
 | `TARGET_AUDIO_BITRATE` | Optional | Non-secret | `32k` | Audio preprocessing bitrate (32 kbps MP3). |
@@ -224,8 +224,8 @@ Follow this sequential checklist to deploy and verify the single-lecturer pilot:
   - `GROQ_LLM_MODELS_FALLBACK` = `openai/gpt-oss-120b,openai/gpt-oss-20b`
   - `GROQ_ASK_AI_MODEL` = `openai/gpt-oss-20b`
   - `ASK_AI_DAILY_STUDENT_LIMIT` = `15`
-  - `STALE_JOB_TIMEOUT_SECONDS` = `1800`
-  - `MAX_UPLOAD_SIZE_BYTES` = `209715200`
+  - `STALE_JOB_TIMEOUT_SECONDS` = `300`
+  - `MAX_UPLOAD_SIZE_BYTES` = `47185920`
   - `ENABLE_NOTE_EMBEDDINGS` = `false`
   - `DOCS_ENABLED` = `false`
   - `PORT` = `7860`

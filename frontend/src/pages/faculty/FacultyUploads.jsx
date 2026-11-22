@@ -22,11 +22,12 @@ export const LANGUAGE_OPTIONS = [
   { label: "Mixed", value: "mix" },
 ];
 
-export const MAX_FILE_SIZE = 200 * 1024 * 1024; // 200 MB, consistent with backend MAX_UPLOAD_SIZE_BYTES
+export const MAX_FILE_SIZE = 45 * 1024 * 1024; // 45 MB, consistent with backend MAX_UPLOAD_SIZE_BYTES
 export const ALLOWED_EXTENSIONS = [".mp3", ".wav", ".m4a"];
 
 export const RECORDING_TIPS = [
   { title: "Microphone", text: "Prefer a clear microphone or lapel/headset mic close to the speaker." },
+  { title: "Format & Bitrate", text: "Maximum 45 MB. For best results, record mono audio at approximately 64 kbps." },
   { title: "Environment", text: "Record in a quiet room or lecture hall to minimize echo and reverb." },
   { title: "Noise", text: "Avoid unnecessary background chatter, keyboard clicks, or fan hum." },
   { title: "Integrity", text: "Prefer one complete lecture recording without mid-lecture cuts or splits." },
@@ -114,7 +115,6 @@ function FacultyUploads() {
      FILE VALIDATION
   ===================================================== */
 
-  const MAX_FILE_SIZE = 200 * 1024 * 1024;
 
   const allowedExtensions = ALLOWED_EXTENSIONS;
 
@@ -142,7 +142,7 @@ function FacultyUploads() {
     }
 
     if (file.size > MAX_FILE_SIZE) {
-      setError("The selected file exceeds the maximum size of 200 MB.");
+      setError("The selected file exceeds the maximum size of 45 MB. For best results, record mono audio at approximately 64 kbps.");
       return false;
     }
 
@@ -671,7 +671,7 @@ function FacultyUploads() {
                   fontSize: 12,
                 }}
               >
-                Maximum file size: 200 MB
+                Maximum 45 MB. For best results, record mono audio at approximately 64 kbps.
               </p>
 
               <input

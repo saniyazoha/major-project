@@ -551,3 +551,78 @@ def test_transcription_retry_after_failure_preserves_audio(upload_test_setup, mo
     assert t_retry.status == "completed"
     assert t_retry.raw_text == "Fault tolerance recovered."
 
+
+def test_upload_within_45mb_limit_accepted(upload_test_setup, monkeypatch):
+    """Verify audio file within the 45 MB limit is accepted and stored."""
+    client = upload_test_setup["client"]
+    token = upload_test_setup["token"]
+    batch_id = upload_test_setup["batch"].id
+
+    mock_upload = MagicMock(return_value="lectures/within_45mb.mp3")
+    monkeypatch.setattr(storage_service, "upload_lecture_file", mock_upload)
+
+    # 100 KB valid MP3 payload
+    valid_bytes = b"ID3" + b"\x00" * 102400
+    file_data = ("lecture_45mb_test.mp3", io.BytesIO(valid_bytes), "audio/mpeg")
+
+    response = client.post(
+        "/lectures/upload",
+        data={"title": "45 MB Bound Test", "batch_id": batch_id},
+        files={"file": file_data},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["file_size"] == len(valid_bytes)
+    assert data["status"] == "uploaded"
+    mock_upload.assert_called_once()
+
+
+def test_upload_exceeding_45mb_limit_rejected_by_default_config(upload_test_setup):
+    """Verify file exceeding the default 45 MB limit is rejected with clear error and advice."""
+    client = upload_test_setup["client"]
+    token = upload_test_setup["token"]
+    batch_id = upload_test_setup["batch"].id
+
+    # 45 MB + 1024 bytes payload
+    oversized_bytes = b"ID3" + b"\x00" * (45 * 1024 * 1024 + 1024)
+    file_data = ("exceeding_45mb.mp3", io.BytesIO(oversized_bytes), "audio/mpeg")
+
+    response = client.post(
+        "/lectures/upload",
+        data={"title": "Oversized 45MB Test", "batch_id": batch_id},
+        files={"file": file_data},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "exceeds maximum allowed size of 45 MB" in detail
+    assert "record mono audio at approximately 64 kbps" in detail
+
+
+def test_upload_storage_service_rejection_propagates_readable_error(upload_test_setup, monkeypatch):
+    """Verify that if Supabase Storage rejects the upload, a clear 502 error is returned."""
+    client = upload_test_setup["client"]
+    token = upload_test_setup["token"]
+    batch_id = upload_test_setup["batch"].id
+
+    def mock_upload_failure(*args, **kwargs):
+        raise storage_service.StorageError("Supabase Storage object limit 50MB exceeded")
+
+    monkeypatch.setattr(storage_service, "upload_lecture_file", mock_upload_failure)
+
+    valid_bytes = b"ID3" + b"\x00" * 50000
+    file_data = ("storage_fail.mp3", io.BytesIO(valid_bytes), "audio/mpeg")
+
+    response = client.post(
+        "/lectures/upload",
+        data={"title": "Storage Failure Test", "batch_id": batch_id},
+        files={"file": file_data},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 502
+    assert "Storage upload failed: Supabase Storage object limit 50MB exceeded" in response.json()["detail"]
+
