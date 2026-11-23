@@ -1,0 +1,3 @@
+sample_id,category,audio_duration_sec,stt_latency_sec,stt_rtf,wer_pct,cer_pct,word_acc_pct,llm_latency_sec,total_pipeline_latency_sec,flashcards_count,quizzes_count,glossary_count,schema_valid,schema_valid_pct
+eng_01,Pure English,76.08,2.6,0.0342,1.95,0.79,98.05,3.31,5.91,2,1,2,True,100.0
+mix_01,Code-Switched Kanglish,60.01,4.22,0.0703,41.04,22.76,58.96,2.52,6.75,2,1,2,True,100.0
