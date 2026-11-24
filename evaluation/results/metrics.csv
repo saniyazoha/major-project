@@ -1,3 +1,5 @@
-sample_id,category,audio_duration_sec,stt_latency_sec,stt_rtf,wer_pct,cer_pct,word_acc_pct,llm_latency_sec,total_pipeline_latency_sec,flashcards_count,quizzes_count,glossary_count,schema_valid,schema_valid_pct
-eng_01,Pure English,76.08,2.6,0.0342,1.95,0.79,98.05,3.31,5.91,2,1,2,True,100.0
-mix_01,Code-Switched Kanglish,60.01,4.22,0.0703,41.04,22.76,58.96,2.52,6.75,2,1,2,True,100.0
+sample_id,category,audio_duration_sec,stt_latency_sec,stt_rtf,wer_pct,cer_pct,word_acc_pct,semantic_similarity_pct,guided_wer_pct,guided_cer_pct,guided_word_acc_pct,guided_semantic_similarity_pct,wer_delta,sim_delta,llm_latency_sec,total_pipeline_latency_sec,flashcards_count,quizzes_count,glossary_count,schema_valid,schema_valid_pct
+eng_01,Pure English,76.08,2.5,0.0328,1.95,0.79,98.05,97.08,1.46,1.32,98.54,93.04,-0.49,-4.04,1.91,4.41,1,1,5,True,100.0
+eng_02,Pure English,70.2,3.99,0.0569,8.74,4.48,91.26,98.98,5.83,2.82,94.17,99.02,-2.91,0.04,1.95,5.94,3,2,2,True,100.0
+mix_01,Code-Switched Kanglish,60.01,2.78,0.0464,41.04,22.76,58.96,94.49,47.76,28.36,52.24,95.93,6.72,1.44,1.58,4.37,3,1,3,True,100.0
+mix_02,Code-Switched Kanglish,84.86,5.12,0.0603,35.6,23.32,64.4,93.07,52.36,40.6,47.64,84.02,16.75,-9.05,2.74,7.86,4,2,4,True,100.0
