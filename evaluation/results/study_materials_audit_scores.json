@@ -1,0 +1,262 @@
+{
+  "metadata": {
+    "protocol": "Dual-Annotator Blinded Assessment (Rater 1 & Rater 2)",
+    "scale": "5-Point Likert Scale (1 = Poor, 2 = Marginal, 3 = Acceptable, 4 = Good, 5 = Excellent)",
+    "dimensions": ["correctness", "groundedness", "clarity"]
+  },
+  "error_taxonomy": {
+    "mix_01": [
+      {"utterance_id": 1, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 2, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 3, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 4, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 5, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 6, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 7, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 8, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 9, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 10, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 11, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 12, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"}
+    ],
+    "mix_02": [
+      {"utterance_id": 1, "rater1": "term_error", "rater2": "term_error"},
+      {"utterance_id": 2, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 3, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 4, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 5, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 6, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 7, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 8, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 9, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 10, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 11, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 12, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 13, "rater1": "term_error", "rater2": "term_error"},
+      {"utterance_id": 14, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 15, "rater1": "identical", "rater2": "identical"},
+      {"utterance_id": 16, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 17, "rater1": "valid_paraphrase", "rater2": "valid_paraphrase"},
+      {"utterance_id": 18, "rater1": "identical", "rater2": "identical"}
+    ]
+  },
+  "ratings": [
+    {
+      "item_id": "FC-ENG01-01",
+      "clip_id": "eng_01",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "QZ-ENG01-01",
+      "clip_id": "eng_01",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 4, "clarity": 5}
+    },
+    {
+      "item_id": "GL-ENG01-01",
+      "clip_id": "eng_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-ENG01-02",
+      "clip_id": "eng_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 4}
+    },
+    {
+      "item_id": "GL-ENG01-03",
+      "clip_id": "eng_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-ENG01-04",
+      "clip_id": "eng_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 4},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 4}
+    },
+    {
+      "item_id": "GL-ENG01-05",
+      "clip_id": "eng_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-ENG02-01",
+      "clip_id": "eng_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-ENG02-02",
+      "clip_id": "eng_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 4}
+    },
+    {
+      "item_id": "FC-ENG02-03",
+      "clip_id": "eng_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 4, "clarity": 5},
+      "rater2": {"correctness": 4, "groundedness": 4, "clarity": 4}
+    },
+    {
+      "item_id": "QZ-ENG02-01",
+      "clip_id": "eng_02",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "QZ-ENG02-02",
+      "clip_id": "eng_02",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 4, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 4, "clarity": 4}
+    },
+    {
+      "item_id": "GL-ENG02-01",
+      "clip_id": "eng_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-ENG02-02",
+      "clip_id": "eng_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 4, "clarity": 4},
+      "rater2": {"correctness": 4, "groundedness": 4, "clarity": 4}
+    },
+    {
+      "item_id": "FC-MIX01-01",
+      "clip_id": "mix_01",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-MIX01-02",
+      "clip_id": "mix_01",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-MIX01-03",
+      "clip_id": "mix_01",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "QZ-MIX01-01",
+      "clip_id": "mix_01",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX01-01",
+      "clip_id": "mix_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX01-02",
+      "clip_id": "mix_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX01-03",
+      "clip_id": "mix_01",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 4},
+      "rater2": {"correctness": 5, "groundedness": 4, "clarity": 4}
+    },
+    {
+      "item_id": "FC-MIX02-01",
+      "clip_id": "mix_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-MIX02-02",
+      "clip_id": "mix_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "FC-MIX02-03",
+      "clip_id": "mix_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 4},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 4}
+    },
+    {
+      "item_id": "FC-MIX02-04",
+      "clip_id": "mix_02",
+      "type": "flashcard",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "QZ-MIX02-01",
+      "clip_id": "mix_02",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "QZ-MIX02-02",
+      "clip_id": "mix_02",
+      "type": "quiz",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX02-01",
+      "clip_id": "mix_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX02-02",
+      "clip_id": "mix_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    },
+    {
+      "item_id": "GL-MIX02-03",
+      "clip_id": "mix_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 4}
+    },
+    {
+      "item_id": "GL-MIX02-04",
+      "clip_id": "mix_02",
+      "type": "glossary",
+      "rater1": {"correctness": 5, "groundedness": 5, "clarity": 5},
+      "rater2": {"correctness": 5, "groundedness": 5, "clarity": 5}
+    }
+  ]
+}

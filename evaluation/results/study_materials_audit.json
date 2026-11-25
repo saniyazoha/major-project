@@ -1,0 +1,247 @@
+{
+  "summary": {
+    "total_flashcards": 11,
+    "total_quizzes": 6,
+    "total_glossary": 14,
+    "total_items": 31
+  },
+  "clips": {
+    "eng_01": {
+      "subject": "Machine Learning",
+      "topic": "Supervised Learning: Classification vs. Regression",
+      "flashcards": [
+        {
+          "id": "FC-ENG01-01",
+          "question": "What is the primary operational distinction between classification and regression in supervised learning?",
+          "answer": "Classification models predict a discrete categorical class label (e.g., spam vs. not spam, basketball vs. football), whereas regression models predict a continuous numerical value (e.g., temperature, real-estate price)."
+        }
+      ],
+      "quizzes": [
+        {
+          "id": "QZ-ENG01-01",
+          "question": "Predicting tomorrow's ambient temperature in degrees Celsius based on meteorological features is an example of which machine learning task?",
+          "options": [
+            "A) Classification",
+            "B) Regression",
+            "C) Clustering",
+            "D) Dimensionality Reduction"
+          ],
+          "correct_answer": "B) Regression",
+          "explanation": "Because temperature is a continuous numerical variable rather than a discrete category, the task is framed as regression."
+        }
+      ],
+      "glossary": [
+        {
+          "id": "GL-ENG01-01",
+          "term": "Supervised Learning",
+          "definition": "A machine learning paradigm where models are trained on labeled datasets containing both input features and corresponding ground-truth target outputs."
+        },
+        {
+          "id": "GL-ENG01-02",
+          "term": "Classification",
+          "definition": "A supervised learning problem formulation where the target output variable belongs to a discrete, finite set of categorical classes."
+        },
+        {
+          "id": "GL-ENG01-03",
+          "term": "Regression",
+          "definition": "A supervised learning problem formulation where the target output variable is a continuous quantitative value on the real number line."
+        },
+        {
+          "id": "GL-ENG01-04",
+          "term": "Discrete Output Variable",
+          "definition": "A target variable taking on distinct, separate qualitative values or integer categories rather than arbitrary fractions."
+        },
+        {
+          "id": "GL-ENG01-05",
+          "term": "Continuous Output Variable",
+          "definition": "A target variable that can assume any numerical value within a given measurement interval."
+        }
+      ]
+    },
+    "eng_02": {
+      "subject": "Neural Networks & Deep Learning",
+      "topic": "Artificial Neural Networks (ANN): Introduction & Significance",
+      "flashcards": [
+        {
+          "id": "FC-ENG02-01",
+          "question": "What is an Artificial Neural Network (ANN)?",
+          "answer": "An interconnected computational system inspired by biological neural networks, capable of learning non-linear input-output mappings through interconnected processing nodes."
+        },
+        {
+          "id": "FC-ENG02-02",
+          "question": "Why have Artificial Neural Networks matured significantly in recent years?",
+          "answer": "Advances in high-performance computing, expanded algorithmic understanding, and widespread application potential across computer vision, speech, and analytics."
+        },
+        {
+          "id": "FC-ENG02-03",
+          "question": "What architectural role does high-performance computing play in modern neural network implementations?",
+          "answer": "It provides the parallel computational capacity required to execute matrix multiplications and gradient updates over massive feature spaces efficiently."
+        }
+      ],
+      "quizzes": [
+        {
+          "id": "QZ-ENG02-01",
+          "question": "The architectural concept of artificial neural networks is primarily inspired by which biological system?",
+          "options": [
+            "A) The human circulatory system",
+            "B) The biological brain and nervous system",
+            "C) The musculoskeletal system",
+            "D) The cellular respiratory chain"
+          ],
+          "correct_answer": "B) The biological brain and nervous system",
+          "explanation": "ANNs model computational units after biological neurons and synaptic interconnections."
+        },
+        {
+          "id": "QZ-ENG02-02",
+          "question": "What primary capability distinguishes artificial neural networks from simple linear models?",
+          "options": [
+            "A) Ability to approximate complex non-linear mathematical functions",
+            "B) Sole reliance on static conditional statements",
+            "C) Requirement for manual hardcoded lookup tables",
+            "D) Inability to process multidimensional data"
+          ],
+          "correct_answer": "A) Ability to approximate complex non-linear mathematical functions",
+          "explanation": "Through activation functions and layered connectivity, ANNs serve as universal non-linear function approximators."
+        }
+      ],
+      "glossary": [
+        {
+          "id": "GL-ENG02-01",
+          "term": "Artificial Neural Network (ANN)",
+          "definition": "A distributed parallel processing model composed of interconnected units (neurons) that adaptively transforms inputs via weighted parameters."
+        },
+        {
+          "id": "GL-ENG02-02",
+          "term": "High-Performance Computing (HPC)",
+          "definition": "The aggregation of computing power using parallel computing architectures to solve computationally intensive problems in neural training."
+        }
+      ]
+    },
+    "mix_01": {
+      "subject": "Database Management Systems",
+      "topic": "DBMS Introduction: Structured Data & Digital Library Analogy",
+      "flashcards": [
+        {
+          "id": "FC-MIX01-01",
+          "question": "What does the acronym DBMS represent?",
+          "answer": "Database Management System."
+        },
+        {
+          "id": "FC-MIX01-02",
+          "question": "How is a database defined in the lecture?",
+          "answer": "A structured and organized repository used to store, manage, and retrieve institutional data, such as user, employee, or student records."
+        },
+        {
+          "id": "FC-MIX01-03",
+          "question": "In the teacher's educational analogy, how does a digital library relate to a DBMS?",
+          "answer": "The database corresponds to the digital library holding books and resources, while the DBMS corresponds to the librarian who organizes, indexes, and retrieves those resources."
+        }
+      ],
+      "quizzes": [
+        {
+          "id": "QZ-MIX01-01",
+          "question": "According to the analogy presented in the lecture, who or what represents the Database Management System (DBMS)?",
+          "options": [
+            "A) The books on the shelves",
+            "B) The library catalog cards",
+            "C) The librarian managing access and storage",
+            "D) The readers visiting the library"
+          ],
+          "correct_answer": "C) The librarian managing access and storage",
+          "explanation": "The librarian controls organization, insertion, and retrieval, mirroring the operational functions of a DBMS."
+        }
+      ],
+      "glossary": [
+        {
+          "id": "GL-MIX01-01",
+          "term": "Database Management System (DBMS)",
+          "definition": "A software suite designed to define, manipulate, retrieve, and manage data stored within structured database repositories."
+        },
+        {
+          "id": "GL-MIX01-02",
+          "term": "Database",
+          "definition": "An organized, structured collection of digital records maintained for reliable retrieval and updates."
+        },
+        {
+          "id": "GL-MIX01-03",
+          "term": "Digital Library Analogy",
+          "definition": "A pedagogical framework where the data storage repository is viewed as a digital library and the governing management system as the librarian."
+        }
+      ]
+    },
+    "mix_02": {
+      "subject": "Database Management Systems",
+      "topic": "Database Models: SQL, NoSQL/MongoDB, OODBMS, & Graph DBMS/Neo4j",
+      "flashcards": [
+        {
+          "id": "FC-MIX02-01",
+          "question": "What role does SQL serve in relational database systems?",
+          "answer": "Structured Query Language (SQL) enables querying, updating, and manipulating data stored in tabular row-and-column structures."
+        },
+        {
+          "id": "FC-MIX02-02",
+          "question": "How does a NoSQL database differ from a relational database?",
+          "answer": "NoSQL systems (e.g., MongoDB, Redis) accommodate semi-structured or unstructured data with flexible schemas rather than rigid relational tables."
+        },
+        {
+          "id": "FC-MIX02-03",
+          "question": "How do Object-Oriented DBMS interact with modern programming environments like Java?",
+          "answer": "They persist application entities directly as native language objects with encapsulated attributes and methods, bypassing table-object mapping layers."
+        },
+        {
+          "id": "FC-MIX02-04",
+          "question": "What fundamental data modeling primitives are utilized in a Graph DBMS like Neo4j?",
+          "answer": "Nodes representing discrete entities and relationships (edges) representing connections between them."
+        }
+      ],
+      "quizzes": [
+        {
+          "id": "QZ-MIX02-01",
+          "question": "MongoDB and Redis are representative examples of which database architecture category?",
+          "options": [
+            "A) Relational SQL DBMS",
+            "B) NoSQL DBMS",
+            "C) Flat-file sequential storage",
+            "D) Hierarchical network DBMS"
+          ],
+          "correct_answer": "B) NoSQL DBMS",
+          "explanation": "MongoDB (document store) and Redis (key-value store) are foundational NoSQL technologies designed for flexible, non-relational schemas."
+        },
+        {
+          "id": "QZ-MIX02-02",
+          "question": "Which database model is specifically architected to analyze interconnected network topologies and relationships?",
+          "options": [
+            "A) Relational DBMS (e.g., MySQL)",
+            "B) Graph DBMS (e.g., Neo4j)",
+            "C) Object-Oriented DBMS (e.g., Versant)",
+            "D) Columnar analytical store"
+          ],
+          "correct_answer": "B) Graph DBMS (e.g., Neo4j)",
+          "explanation": "Graph DBMS treat entity relationships as first-class citizens using nodes and directed edges, making network graph traversals highly efficient."
+        }
+      ],
+      "glossary": [
+        {
+          "id": "GL-MIX02-01",
+          "term": "Structured Query Language (SQL)",
+          "definition": "A standardized programming language employed for managing and querying relational databases organized into rows and columns."
+        },
+        {
+          "id": "GL-MIX02-02",
+          "term": "NoSQL DBMS",
+          "definition": "A class of non-relational database management systems designed for horizontal scalability and flexible schema modeling of unstructured or semi-structured data."
+        },
+        {
+          "id": "GL-MIX02-03",
+          "term": "Object-Oriented DBMS (OODBMS)",
+          "definition": "A database system where information is represented in the form of objects as used in object-oriented programming (encapsulating attributes and methods)."
+        },
+        {
+          "id": "GL-MIX02-04",
+          "term": "Graph DBMS",
+          "definition": "A specialized database model that represents and stores data entities as nodes and interconnecting relationships as edges, optimized for network traversal."
+        }
+      ]
+    }
+  }
+}
