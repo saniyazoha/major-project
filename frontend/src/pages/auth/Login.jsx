@@ -1,18 +1,33 @@
-import { useState } from "react";
-import { GraduationCap, UserRound, LogIn } from "lucide-react";
+import { useState, useEffect } from "react";
+import { GraduationCap, UserRound, LogIn, RefreshCw } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuthContext } from "../../context/AuthContext";
 
 function Login() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login } = useAuthContext();
+  const { login, user, isAuthenticated, isLoading, sessionError } =
+    useAuthContext();
 
   const [role, setRole] = useState("student");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // If already authenticated, redirect to destination or respective dashboard
+  useEffect(() => {
+    if (!isLoading && isAuthenticated && user) {
+      const from = location.state?.from?.pathname;
+      if (from && from !== "/login") {
+        navigate(from, { replace: true });
+      } else if (user.role === "faculty") {
+        navigate("/faculty/dashboard", { replace: true });
+      } else {
+        navigate("/student/dashboard", { replace: true });
+      }
+    }
+  }, [isLoading, isAuthenticated, user, navigate, location.state]);
 
   const handleLogin = async (event) => {
     event.preventDefault();
@@ -65,6 +80,29 @@ function Login() {
       setIsLoggingIn(false);
     }
   };
+
+  if (isLoading) {
+    return (
+      <div
+        className="login-page"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          minHeight: "100vh",
+        }}
+      >
+        <div style={{ textAlign: "center", color: "#64748b" }}>
+          <RefreshCw
+            size={32}
+            className="animate-spin"
+            style={{ margin: "0 auto 12px", color: "#2f76d2" }}
+          />
+          <p style={{ margin: 0, fontSize: 14 }}>Checking authentication status...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="login-page">
@@ -122,9 +160,9 @@ function Login() {
         <form onSubmit={handleLogin} className="login-form">
           {/* Error */}
 
-          {error && (
+          {(error || sessionError) && (
             <div className="login-error" role="alert">
-              {error}
+              {error || sessionError}
             </div>
           )}
 

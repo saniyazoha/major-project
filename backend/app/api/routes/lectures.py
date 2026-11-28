@@ -1,14 +1,19 @@
 import os
+import logging
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
+from app.services.job_service import default_job_coordinator, recover_stale_jobs
 from app.db.session import get_db
 from app.api.dependencies import get_current_user, require_faculty, require_student
 from app.schemas.lecture import LectureResponse
 from app.schemas.transcript import TranscriptResponse, TranscriptUpdate
-from app.schemas.generation import NoteResponse, FlashcardResponse, QuizResponse, GlossaryResponse, AskAIRequest, AskAIResponse
+from app.schemas.generation import NoteResponse, FlashcardResponse, QuizResponse, GlossaryResponse, AskAIRequest, AskAIResponse, AskAIQuotaResponse
+from app.core.config import settings
 from app.schemas.analytics import LectureAnalyticsResponse
 from app.schemas.flashcard_progress import FlashcardReviewItemResponse
 from app.schemas.quiz_attempt import (
@@ -36,11 +41,38 @@ from app.services import (
     flashcard_service,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/lectures", tags=["lectures"])
 
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".m4a"}
-ALLOWED_CONTENT_TYPES = {"audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/x-m4a", "audio/m4a"}
+ALLOWED_CONTENT_TYPES = {
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/m4a",
+    "application/octet-stream",
+}
+
+# Signatures of known non-audio / malicious file formats that must be rejected regardless of extension
+FORBIDDEN_FILE_SIGNATURES = (
+    b"MZ",                # Windows PE executable (EXE/DLL)
+    b"\x7fELF",           # Linux ELF executable
+    b"PK\x03\x04",        # ZIP / Office document / APK
+    b"%PDF",              # PDF document
+    b"<!DOCTYPE",         # HTML document
+    b"<html",             # HTML document
+    b"<?xml",             # XML document
+    b"\x89PNG\r\n\x1a\n", # PNG image
+    b"\xff\xd8\xff",      # JPEG image
+    b"GIF87a",            # GIF image
+    b"GIF89a",            # GIF image
+)
 
 
 def is_valid_audio_file(file: UploadFile) -> bool:
@@ -48,11 +80,48 @@ def is_valid_audio_file(file: UploadFile) -> bool:
     if not file.filename:
         return False
     ext = os.path.splitext(file.filename)[1].lower()
-    if ext in ALLOWED_EXTENSIONS:
-        return True
-    if file.content_type and file.content_type.lower() in ALLOWED_CONTENT_TYPES:
-        return True
-    return False
+    if ext not in ALLOWED_EXTENSIONS:
+        return False
+
+    if file.content_type:
+        content_type = file.content_type.lower().split(";")[0].strip()
+        # Reject non-audio content types explicitly
+        if content_type.startswith(("video/", "image/", "text/", "application/pdf", "application/x-msdownload", "application/x-dosexec")):
+            return False
+        if content_type not in ALLOWED_CONTENT_TYPES and not content_type.startswith("audio/"):
+            return False
+
+    return True
+
+
+def validate_audio_content(contents: bytes, filename: str) -> None:
+    """Validate audio bytes for:
+    - Empty file (0 bytes)
+    - File size within settings.MAX_UPLOAD_SIZE_BYTES
+    - Rejection of known non-audio / executable / document signatures
+    """
+    if len(contents) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty. Please upload a valid audio recording.",
+        )
+
+    max_size = getattr(settings, "MAX_UPLOAD_SIZE_BYTES", 45 * 1024 * 1024)
+    if len(contents) > max_size:
+        max_mb = max_size // (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded file exceeds maximum allowed size of {max_mb} MB. For best results, record mono audio at approximately 64 kbps.",
+        )
+
+    # Check for forbidden non-audio / executable / document signatures
+    header = contents[:16]
+    for sig in FORBIDDEN_FILE_SIGNATURES:
+        if header.startswith(sig):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or unsupported audio content. The file content does not match allowed audio formats.",
+            )
 
 
 @router.post("/upload", response_model=LectureResponse, status_code=status.HTTP_201_CREATED)
@@ -78,22 +147,26 @@ def upload_lecture(
             detail="Failed to read uploaded file",
         )
 
+    # Validate file size, non-empty, and media content
+    validate_audio_content(contents, file.filename or "audio.mp3")
     file_size = len(contents)
-    if file_size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty",
-        )
 
     ext = os.path.splitext(file.filename)[1].lower() or ".mp3"
     file_type = file.content_type or f"audio/{ext.lstrip('.')}"
 
     # Delegate storage upload to storage service abstraction
-    storage_path = storage_service.upload_lecture_file(
-        filename=file.filename,
-        file_bytes=contents,
-        content_type=file_type
-    )
+    try:
+        storage_path = storage_service.upload_lecture_file(
+            filename=file.filename,
+            file_bytes=contents,
+            content_type=file_type
+        )
+    except storage_service.StorageError as se:
+        logger.error(f"Storage upload failed for file '{file.filename}': {se}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Storage upload failed: {str(se)}",
+        )
 
     # Create lecture database record
     lecture, error = lecture_service.create_lecture(
@@ -122,12 +195,17 @@ def upload_lecture(
 @router.get("", response_model=List[LectureResponse], status_code=status.HTTP_200_OK)
 def get_lectures(
     batch_id: Optional[int] = None,
+    subject_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Retrieve lectures accessible to the user based on role and enrollment."""
+    """Retrieve lectures accessible to the user based on role, enrollment, and optional subject filter."""
     return lecture_service.get_lectures_for_user(
-        db, user_id=current_user["user_id"], role=current_user["role"], batch_id=batch_id
+        db,
+        user_id=current_user["user_id"],
+        role=current_user["role"],
+        batch_id=batch_id,
+        subject_id=subject_id,
     )
 
 
@@ -150,6 +228,52 @@ def get_lecture(
             status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for this lecture"
         )
     return lecture
+
+
+@router.delete("/{lecture_id}", status_code=status.HTTP_200_OK)
+def delete_lecture(
+    lecture_id: int,
+    db: Session = Depends(get_db),
+    current_faculty: dict = Depends(require_faculty),
+):
+    """Delete a lecture and its associated materials, doubts, analytics, and audio file.
+
+    Requires owning faculty authorization.
+    """
+    faculty_id = current_faculty.get("user_id") or current_faculty.get("id")
+    success, error, storage_warning = lecture_service.delete_lecture(
+        db, lecture_id=lecture_id, faculty_id=faculty_id
+    )
+
+    if error == "LECTURE_NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lecture not found",
+        )
+    if error == "ACCESS_DENIED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to delete this lecture",
+        )
+    if not success or error:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete lecture: {error or 'Unknown error'}",
+        )
+
+    if storage_warning:
+        return {
+            "success": True,
+            "message": "Lecture deleted successfully, but audio storage cleanup is pending or failed",
+            "storage_cleanup": "failed",
+            "warning": "Audio file cleanup in storage could not be completed",
+        }
+
+    return {
+        "success": True,
+        "message": "Lecture and all associated materials deleted successfully",
+        "storage_cleanup": "completed",
+    }
 
 
 @router.post("/{lecture_id}/transcribe", status_code=status.HTTP_202_ACCEPTED)
@@ -182,11 +306,60 @@ def trigger_transcription(
             detail="Transcript already completed; re-transcription not supported in this phase",
         )
 
+    # Opportunistic stale job recovery: if marked processing in DB but NOT active in coordinator,
+    # check whether it is stale (> 300s since last heartbeat) and recover it immediately.
+    if transcript and transcript.status == "processing":
+        if not default_job_coordinator.is_transcription_active(lecture_id):
+            ref_time = transcript.updated_at or transcript.created_at
+            if ref_time:
+                ref_utc = ref_time if ref_time.tzinfo else ref_time.replace(tzinfo=timezone.utc)
+                now = datetime.now(timezone.utc)
+                timeout = getattr(settings, "STALE_JOB_TIMEOUT_SECONDS", 300)
+                if (now - ref_utc).total_seconds() > timeout:
+                    recover_stale_jobs(db, threshold_seconds=timeout, coordinator=default_job_coordinator)
+                    db.refresh(transcript)
+
+    if (transcript and transcript.status == "processing") or default_job_coordinator.is_transcription_active(lecture_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A transcription job for this lecture is already in progress or queued.",
+        )
+
+    job_status, reject_reason = default_job_coordinator.register_transcription(lecture_id)
+    if job_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reject_reason or "A transcription job for this lecture is already in progress or queued.",
+        )
+
+    try:
+        if not transcript:
+            transcript = Transcript(
+                lecture_id=lecture_id,
+                status="processing",
+            )
+            db.add(transcript)
+        else:
+            transcript.status = "processing"
+            transcript.error_message = None
+            transcript.updated_at = func.now()
+        db.commit()
+    except Exception:
+        default_job_coordinator.unregister_transcription(lecture_id)
+        raise
+
     background_tasks.add_task(
         transcript_processing_service.process_lecture_transcription,
         db,
         lecture_id,
     )
+
+    if job_status == "queued":
+        return {
+            "lecture_id": lecture_id,
+            "status": "queued",
+            "message": "Transcription job queued behind active job",
+        }
     return {"lecture_id": lecture_id, "status": "processing"}
 
 
@@ -226,12 +399,63 @@ def trigger_generation(
             detail=f"Generation not allowed for lecture in status '{lecture.status}'",
         )
 
+    # Opportunistic stale job recovery: if marked processing_generation in DB but NOT active in coordinator,
+    # check whether it is stale (> 300s since last heartbeat) and recover it immediately.
+    if lecture.status == "processing_generation":
+        if not default_job_coordinator.is_generation_active(lecture_id):
+            ref_time = (
+                transcript.updated_at
+                if transcript and transcript.updated_at
+                else lecture.created_at
+            )
+            if ref_time:
+                ref_utc = ref_time if ref_time.tzinfo else ref_time.replace(tzinfo=timezone.utc)
+                now = datetime.now(timezone.utc)
+                timeout = getattr(settings, "STALE_JOB_TIMEOUT_SECONDS", 300)
+                if (now - ref_utc).total_seconds() > timeout:
+                    recover_stale_jobs(db, threshold_seconds=timeout, coordinator=default_job_coordinator)
+                    db.refresh(lecture)
+
+    if lecture.status == "processing_generation" or default_job_coordinator.is_generation_active(lecture_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A content generation job for this lecture is already in progress or queued.",
+        )
+
+    job_status, reject_reason = default_job_coordinator.register_generation(lecture_id)
+    if job_status == "rejected":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=reject_reason or "A content generation job for this lecture is already in progress or queued.",
+        )
+
+    try:
+        lecture.status = "processing_generation"
+        lecture.generation_error_message = None
+        if transcript:
+            transcript.updated_at = func.now()
+        db.commit()
+    except Exception:
+        default_job_coordinator.unregister_generation(lecture_id)
+        raise
+
     background_tasks.add_task(
         generation_service.process_lecture_generation,
         db,
         lecture_id,
     )
-    return {"lecture_id": lecture_id, "message": "Generation task initiated successfully"}
+
+    if job_status == "queued":
+        return {
+            "lecture_id": lecture_id,
+            "status": "queued",
+            "message": "Generation job queued behind active job",
+        }
+    return {
+        "lecture_id": lecture_id,
+        "status": "processing",
+        "message": "Generation task initiated successfully",
+    }
 
 
 @router.post("/{lecture_id}/broadcast", response_model=LectureResponse, status_code=status.HTTP_200_OK)
@@ -827,11 +1051,82 @@ def ask_ai_about_lecture(
             detail="Transcript is missing or not completed for this lecture",
         )
 
+    source_text = generation_service.select_source_text(transcript.corrected_text, transcript.raw_text)
+    if not source_text or not source_text.strip():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transcript is empty or unavailable for this lecture",
+        )
+
+    # Check and increment student's daily question quota
     try:
-        answer = generation_service.ask_ai_about_lecture(transcript, payload.question)
-        return AskAIResponse(answer=answer)
+        used, remaining, limit = generation_service.default_student_limiter.check_and_increment(
+            student_id=current_student["user_id"],
+            limit=settings.ASK_AI_DAILY_STUDENT_LIMIT,
+        )
+    except generation_service.QuestionLimitExceededError as qle:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(qle),
+        )
+
+    try:
+        answer = generation_service.ask_ai_about_lecture(
+            transcript,
+            payload.question,
+            db=db,
+            lecture=lecture,
+        )
+        return AskAIResponse(
+            answer=answer,
+            remaining_questions=remaining,
+            daily_limit=limit,
+        )
     except generation_service.GenerationError as e:
+        logger.error(f"Ask AI generation error for lecture {lecture_id}: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"LLM generation failed: {str(e)}",
+            detail="LLM generation failed: AI generation service is temporarily unavailable. Please try again later.",
         )
+    except Exception as e:
+        logger.error(f"Unexpected error in Ask AI for lecture {lecture_id}: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="LLM generation failed: An unexpected error occurred while processing your request.",
+        )
+
+
+@router.get("/{lecture_id}/ask-ai/quota", response_model=AskAIQuotaResponse, status_code=status.HTTP_200_OK)
+def get_ask_ai_quota(
+    lecture_id: int,
+    db: Session = Depends(get_db),
+    current_student: dict = Depends(require_student),
+):
+    """Return daily Ask AI question quota usage and remaining count for current student."""
+    lecture, error = lecture_service.get_lecture_by_id(
+        db,
+        lecture_id=lecture_id,
+        user_id=current_student["user_id"],
+        role="student",
+    )
+    if error == "LECTURE_NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lecture not found",
+        )
+    if error == "ACCESS_DENIED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied for this lecture",
+        )
+
+    used, remaining, limit = generation_service.default_student_limiter.get_usage(
+        student_id=current_student["user_id"],
+        limit=settings.ASK_AI_DAILY_STUDENT_LIMIT,
+    )
+    return AskAIQuotaResponse(
+        remaining_questions=remaining,
+        daily_limit=limit,
+        used_today=used,
+        resets_at="00:00 UTC",
+    )

@@ -68,3 +68,30 @@ def download_lecture_file(storage_path: str) -> bytes:
         return bytes(data)
     except Exception as e:
         raise StorageError(f"Failed to download file from Supabase Storage: {str(e)}") from e
+
+
+def delete_lecture_file(storage_path: str) -> bool:
+    """Delete lecture audio file from Supabase Storage given its storage_path/object key.
+
+    Does not retain orphaned audio files after lecture deletion.
+    Handles missing storage configuration and provider failures explicitly.
+    Raises StorageError on failure.
+    Returns True on successful removal.
+    """
+    if not storage_path or not storage_path.strip():
+        raise StorageError("storage_path is missing or empty")
+
+    client = get_supabase_client()
+    if not client:
+        raise StorageError("Supabase Storage client is not configured or failed to initialize")
+
+    bucket = settings.SUPABASE_STORAGE_BUCKET
+    try:
+        res = client.storage.from_(bucket).remove([storage_path])
+        if isinstance(res, dict) and res.get("error"):
+            raise StorageError(f"Failed to delete file from Supabase Storage: {res['error']}")
+        return True
+    except StorageError:
+        raise
+    except Exception as e:
+        raise StorageError(f"Failed to delete file from Supabase Storage: {str(e)}") from e

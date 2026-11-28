@@ -3,11 +3,15 @@ import re
 from typing import Optional, Dict, Any, List
 from collections import Counter
 from sqlalchemy.orm import Session
+from sqlalchemy import func, case
 
 from app.models.lecture import Lecture
 from app.models.transcript import Transcript
 from app.models.glossary import Glossary
 from app.models.lecture_analytics import LectureAnalytics
+from app.models.quiz import Quiz
+from app.models.quiz_attempt import QuizAttempt
+from app.schemas.analytics import FacultyDashboardMetricsResponse
 
 LOCKED_FILLER_WORDS = [
     "so",
@@ -214,3 +218,82 @@ def compute_and_save_lecture_analytics(db: Session, lecture_id: int) -> LectureA
     db.commit()
     db.refresh(analytics)
     return analytics
+
+
+def get_faculty_dashboard_metrics(
+    db: Session, faculty_id: int
+) -> FacultyDashboardMetricsResponse:
+    """Retrieve dynamically calculated aggregate dashboard metrics for a faculty member.
+
+    Aggregation rules:
+    - Lecture Counts: total lectures and broadcast lectures owned by this faculty.
+    - Average Quiz Score: Pooled average across all valid quiz attempts on quizzes belonging to
+      lectures owned by this faculty member. Valid attempts require a non-null, non-negative score.
+      Returns None if no valid attempts exist (rendered as '—' in UI).
+    - Average Speaking Rate (WPM): Arithmetic mean of avg_wpm from LectureAnalytics belonging to
+      lectures owned by this faculty member. Only valid, positive measurements (avg_wpm > 0) are
+      aggregated. Returns None if no valid analytics exist (rendered as '—' in UI).
+    - Data Isolation: Strictly bounded by Lecture.faculty_id == faculty_id to prevent multi-tenant leaks.
+    """
+    # 1. Lecture counts
+    lecture_stats = (
+        db.query(
+            func.count(Lecture.id).label("total"),
+            func.sum(case((Lecture.status == "broadcast", 1), else_=0)).label("broadcast"),
+        )
+        .filter(Lecture.faculty_id == faculty_id)
+        .first()
+    )
+    total_lectures = int(lecture_stats.total) if lecture_stats and lecture_stats.total else 0
+    broadcast_lectures = int(lecture_stats.broadcast) if lecture_stats and lecture_stats.broadcast else 0
+
+    # 2. Average Quiz Score (pooled across valid attempts on quizzes for faculty's lectures)
+    quiz_stats = (
+        db.query(
+            func.count(QuizAttempt.id).label("total_attempts"),
+            func.sum(case((QuizAttempt.score == 1, 1), else_=0)).label("correct_attempts"),
+        )
+        .join(Quiz, QuizAttempt.quiz_id == Quiz.id)
+        .join(Lecture, Quiz.lecture_id == Lecture.id)
+        .filter(
+            Lecture.faculty_id == faculty_id,
+            QuizAttempt.score.is_not(None),
+            QuizAttempt.score >= 0,
+        )
+        .first()
+    )
+    total_quiz_attempts = int(quiz_stats.total_attempts) if quiz_stats and quiz_stats.total_attempts else 0
+    if total_quiz_attempts > 0:
+        correct_count = int(quiz_stats.correct_attempts or 0)
+        average_quiz_score = round((correct_count / total_quiz_attempts) * 100.0, 1)
+    else:
+        average_quiz_score = None
+
+    # 3. Average Speaking Rate (mean of valid avg_wpm > 0 on faculty's lectures)
+    wpm_stats = (
+        db.query(
+            func.count(LectureAnalytics.id).label("lectures_with_wpm"),
+            func.avg(LectureAnalytics.avg_wpm).label("avg_wpm"),
+        )
+        .join(Lecture, LectureAnalytics.lecture_id == Lecture.id)
+        .filter(
+            Lecture.faculty_id == faculty_id,
+            LectureAnalytics.avg_wpm.is_not(None),
+            LectureAnalytics.avg_wpm > 0,
+        )
+        .first()
+    )
+    lectures_with_speaking_rate = int(wpm_stats.lectures_with_wpm) if wpm_stats and wpm_stats.lectures_with_wpm else 0
+    if lectures_with_speaking_rate > 0 and wpm_stats.avg_wpm is not None:
+        average_speaking_rate = round(float(wpm_stats.avg_wpm), 1)
+    else:
+        average_speaking_rate = None
+
+    return FacultyDashboardMetricsResponse(
+        average_quiz_score=average_quiz_score,
+        total_quiz_attempts=total_quiz_attempts,
+        average_speaking_rate=average_speaking_rate,
+        lectures_with_speaking_rate=lectures_with_speaking_rate,
+        total_lectures=total_lectures,
+        broadcast_lectures=broadcast_lectures,
+    )

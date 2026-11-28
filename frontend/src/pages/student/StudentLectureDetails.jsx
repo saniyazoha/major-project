@@ -1,15 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Clock, Download, FileText, RefreshCw } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileText,
+  RefreshCw,
+} from "lucide-react";
 import { jsPDF } from "jspdf";
 
 import { apiClient } from "../../api/client";
+import { useAuthContext } from "../../context/AuthContext";
+import { getSeenDoubtIds, isDoubtUnread } from "../../utils/doubtNotifications";
 
 function StudentLectureDetails() {
   const { lectureId } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuthContext();
+  const studentId = user?.id || user?.username || "default";
 
   const [lecture, setLecture] = useState(null);
+  const [doubts, setDoubts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -17,8 +29,20 @@ function StudentLectureDetails() {
     try {
       setLoading(true);
       setError(null);
-      const data = await apiClient.get(`/lectures/${lectureId}`);
-      setLecture(data);
+      const [lectureRes, doubtsRes] = await Promise.allSettled([
+        apiClient.get(`/lectures/${lectureId}`),
+        apiClient.get(`/lectures/${lectureId}/doubts`),
+      ]);
+
+      if (lectureRes.status === "fulfilled") {
+        setLecture(lectureRes.value);
+      } else {
+        throw lectureRes.reason;
+      }
+
+      if (doubtsRes.status === "fulfilled") {
+        setDoubts(Array.isArray(doubtsRes.value) ? doubtsRes.value : []);
+      }
     } catch (err) {
       console.error("Failed to load lecture:", err);
       setError(err?.message || "Failed to load lecture.");
@@ -33,6 +57,11 @@ function StudentLectureDetails() {
       fetchLecture();
     }
   }, [lectureId]);
+
+  const unreadDoubtsCount = useMemo(() => {
+    const seenSet = getSeenDoubtIds(studentId);
+    return doubts.filter((d) => isDoubtUnread(d, studentId, seenSet)).length;
+  }, [doubts, studentId]);
 
   const formatDate = (isoString) => {
     if (!isoString) return "";
@@ -127,17 +156,7 @@ function StudentLectureDetails() {
         addWrappedText(doc, text, 20, y);
       } else if (type === "notes") {
         const note = await apiClient.get(`/lectures/${lectureId}/notes`).catch(() => null);
-        y = addPdfTitle(doc, "Notes & Summary");
-        if (note?.summary_text) {
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(12);
-          doc.text("Summary:", 20, y);
-          y += 8;
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(10);
-          y = addWrappedText(doc, note.summary_text, 20, y);
-          y += 10;
-        }
+        y = addPdfTitle(doc, "Notes");
         if (note?.markdown_content) {
           doc.setFont("helvetica", "bold");
           doc.setFontSize(12);
@@ -146,8 +165,7 @@ function StudentLectureDetails() {
           doc.setFont("helvetica", "normal");
           doc.setFontSize(10);
           y = addWrappedText(doc, note.markdown_content, 20, y);
-        }
-        if (!note?.summary_text && !note?.markdown_content) {
+        } else {
           addWrappedText(doc, "No published notes are available.", 20, y);
         }
       } else if (type === "flashcards") {
@@ -211,22 +229,16 @@ function StudentLectureDetails() {
       const doc = new jsPDF();
       let y = addPdfTitle(doc, "Full Study Pack");
 
-      // Notes & Summary
-      if (note?.summary_text || note?.markdown_content) {
+      // Notes
+      if (note?.markdown_content) {
         doc.setFont("helvetica", "bold");
         doc.setFontSize(14);
-        doc.text("1. Notes & Summary", 20, y);
+        doc.text("1. Notes", 20, y);
         y += 8;
         doc.setFontSize(10);
         doc.setFont("helvetica", "normal");
-        if (note.summary_text) {
-          y = addWrappedText(doc, `SUMMARY:\n${note.summary_text}`, 20, y);
-          y += 6;
-        }
-        if (note.markdown_content) {
-          y = addWrappedText(doc, `DETAILED NOTES:\n${note.markdown_content}`, 20, y);
-          y += 6;
-        }
+        y = addWrappedText(doc, `DETAILED NOTES:\n${note.markdown_content}`, 20, y);
+        y += 6;
       }
 
       // Glossary
@@ -324,7 +336,7 @@ function StudentLectureDetails() {
     );
   }
 
-  if (error || !lecture) {
+  if (error || !lecture || (lecture.status || "").toLowerCase() !== "broadcast") {
     return (
       <div className="page student-page">
         <button
@@ -416,6 +428,48 @@ function StudentLectureDetails() {
             </span>
           )}
         </div>
+
+        {unreadDoubtsCount > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 12,
+              padding: "12px 18px",
+              borderRadius: 12,
+              background: "#ecfdf5",
+              border: "1px solid #6ee7b7",
+              marginTop: 14,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <CheckCircle2 size={18} color="#059669" />
+              <span style={{ fontSize: 13, color: "#065f46", fontWeight: 600 }}>
+                Your lecturer answered your doubt for this lecture!
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/student/lectures/${lecture.id}/qa?mode=lecture`)
+              }
+              style={{
+                padding: "6px 14px",
+                borderRadius: 8,
+                background: "#059669",
+                color: "#ffffff",
+                border: "none",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              View Answer
+            </button>
+          </div>
+        )}
       </section>
 
       <section
@@ -472,7 +526,7 @@ function StudentLectureDetails() {
             style={materialButtonStyle}
           >
             <FileText size={16} />
-            Notes & summary PDF
+            Notes PDF
           </button>
 
           <button
@@ -545,10 +599,36 @@ function StudentLectureDetails() {
 
           <button
             type="button"
-            onClick={() => navigate(`/student/lectures/${lecture.id}/qa`)}
-            style={tabButtonStyle}
+            onClick={() =>
+              navigate(
+                `/student/lectures/${lecture.id}/qa${
+                  unreadDoubtsCount > 0 ? "?mode=lecture" : ""
+                }`,
+              )
+            }
+            style={{
+              ...tabButtonStyle,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+            }}
           >
-            Ask
+            <span>Ask</span>
+            {unreadDoubtsCount > 0 && (
+              <span
+                style={{
+                  padding: "1px 6px",
+                  borderRadius: 9999,
+                  background: "#10b981",
+                  color: "#ffffff",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  lineHeight: 1.2,
+                }}
+              >
+                {unreadDoubtsCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -570,7 +650,7 @@ function StudentLectureDetails() {
               letterSpacing: "0.11em",
             }}
           >
-            Summary
+            Overview
           </p>
 
           <p

@@ -1,0 +1,49 @@
+This is a relatively simple topic In fact anyone among you who studied physics in high school would have done this with fluids
+
+So the topic for today is fluid dynamics and statics
+
+I will start with a simple static problem
+
+Every time I say fluid you can imagine water or oil
+
+That is all It is a pretty good example of a fluid One important property of a fluid is density which is denoted as W
+
+The density of water I will probably denote with a subscript W And you know that it is mass per unit volume
+
+For water it is 1000 kilograms per cubic meter
+
+So let us not dwell on this I think it is a fairly simple concept A more subtle concept is pressure which goes upward
+
+So you have the concept of pressure If you go into a pool and dive to the bottom you know that the pressure increases So what is the formal definition of pressure Is it a vector Is it a scalar Does it have magnitude Does it have direction Here is what I want to explain to you So you can pick a point in the fluid there and say that the pressure there is such and such And what do we mean by that By that we mean the following If you get into this fluid and want to carve out a small space for yourself you know make a little cube maybe a glass cube and you want to live inside this cube So I am going to pull up a cube like this
+
+The water tries to push you in from all sides and squeeze this cubic
+
+So you need to push on both walls on all of them
+
+If the force that you exert on this wall equals say some F and the area of this wall equals A this ratio is called pressure
+
+Pressure is an intensive measure of how strongly the water tries to push inward
+
+If you do not place a cube this pressure is still present But one of the ways to measure pressure is to try to go there push away the fluid and ask with what force it pushes on you
+
+And the unit of pressure is Newtons per meter squared
+
+And we use another name for this which is called Pascal
+
+1 Pascal equals 1 Newton per square meter Here is another example of pressure You have a newspaper
+
+We will look at this in more detail after the break This is a little gas inside a cylinder
+
+This is a piston
+
+If the pressure of the gas and the pressure of the outside world are equal you do not need to do anything Assuming the piston has no mass But if you want to increase the pressure of the gas you add extra weight
+
+This mg will push downward and mg divided by the area of the piston will be the additional pressure that you apply This is also the pressure of the gas
+
+This pressure is atmospheric pressure plus the additional weight that you apply divided by the area of this piston because atmospheric pressure is everywhere
+
+So when you push on the piston to compress the gas even more you add to atmospheric pressure this additional force divided by area
+
+Sometimes I mean that this is called absolute pressure and this is called atmospheric pressure and this is called gauge pressure
+
+So gauge pressure is pressure above atmospheric pressure For example when a tire gets punctured in your car a positive point is that the pressure inside the tire is actually equal to atmospheric pressure This will not help you because this is pressure inside and there is pressure outside If you want your car to

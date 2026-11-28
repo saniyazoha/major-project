@@ -6,10 +6,11 @@ import {
   LogOut,
   RefreshCw,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient } from "../../api/client";
 import { useAuthContext } from "../../context/AuthContext";
+import { formatDisplayName } from "../../utils/helpers";
 
 export default function StudentDashboard() {
   const navigate = useNavigate();
@@ -20,96 +21,123 @@ export default function StudentDashboard() {
   const [quizStats, setQuizStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const isMountedRef = useRef(true);
 
-  const username =
-    user?.name || user?.username || localStorage.getItem("username") || "Student";
-  const firstName = username.trim().split(" ")[0] || "Student";
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const rawName = user?.name || user?.username || "Student";
+  const formattedName = formatDisplayName(rawName, "Student");
+  const firstName = formattedName.split(" ")[0] || "Student";
 
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
       setError(null);
 
-      // Fetch student quiz stats in parallel
-      apiClient
-        .get("/students/quiz-stats")
-        .then((res) => setQuizStats(res))
-        .catch(() => setQuizStats(null));
+      // 1. Fetch independent subjects, broadcast lectures, and quiz stats concurrently
+      const [subjectsRes, lecturesRes, quizStatsRes] = await Promise.allSettled([
+        apiClient.get("/subjects"),
+        apiClient.get("/lectures"),
+        apiClient.get("/students/quiz-stats"),
+      ]);
 
-      // 1. Fetch enrolled subjects
-      const subjectsRes = await apiClient.get("/subjects");
-      const subjectsList = Array.isArray(subjectsRes)
-        ? subjectsRes
-        : subjectsRes?.data || [];
-      setSubjects(subjectsList);
+      if (!isMountedRef.current) return;
 
-      if (subjectsList.length === 0) {
-        setLectures([]);
-        setLoading(false);
-        return;
+      // Handle student quiz stats
+      if (quizStatsRes.status === "fulfilled") {
+        setQuizStats(quizStatsRes.value);
+      } else {
+        setQuizStats(null);
       }
 
-      // 2. Fetch enrolled batches & lectures for each subject
-      const allLectures = [];
-      const seenIds = new Set();
+      // Handle subjects
+      let subjectsList = [];
+      if (subjectsRes.status === "fulfilled") {
+        subjectsList = Array.isArray(subjectsRes.value)
+          ? subjectsRes.value
+          : subjectsRes.value?.data || [];
+        setSubjects(subjectsList);
+      } else {
+        setSubjects([]);
+      }
 
-      for (const subject of subjectsList) {
-        try {
-          const batchesRes = await apiClient.get(
-            `/subjects/${subject.id}/batches`,
-          );
-          const batchesList = Array.isArray(batchesRes)
-            ? batchesRes
-            : batchesRes?.data || [];
+      const subjectMap = new Map(subjectsList.map((s) => [s.id, s]));
 
-          for (const batch of batchesList) {
-            try {
-              const lecturesRes = await apiClient.get(
-                `/lectures?batch_id=${batch.id}`,
-              );
-              const lecturesList = Array.isArray(lecturesRes)
-                ? lecturesRes
-                : lecturesRes?.data || [];
+      // 2. Fetch enrolled batches concurrently for each subject in parallel
+      const batchMap = new Map();
+      if (subjectsList.length > 0) {
+        const batchResults = await Promise.allSettled(
+          subjectsList.map((s) => apiClient.get(`/subjects/${s.id}/batches`))
+        );
 
-              for (const lecture of lecturesList) {
-                if (!seenIds.has(lecture.id)) {
-                  seenIds.add(lecture.id);
-                  allLectures.push({
-                    ...lecture,
-                    subjectCode: subject.code || subject.name,
-                    subjectName: subject.name,
-                    batchName: batch.name || `Batch ${batch.id}`,
-                  });
-                }
-              }
-            } catch (err) {
-              console.error(
-                `Failed to load lectures for batch ${batch.id}:`,
-                err,
-              );
+        if (!isMountedRef.current) return;
+
+        for (const res of batchResults) {
+          if (res.status === "fulfilled") {
+            const batchesList = Array.isArray(res.value)
+              ? res.value
+              : res.value?.data || [];
+            for (const b of batchesList) {
+              batchMap.set(b.id, b.batchname || b.name || `Batch ${b.id}`);
             }
           }
-        } catch (err) {
-          console.error(
-            `Failed to load batches for subject ${subject.id}:`,
-            err,
-          );
         }
       }
 
-      // Sort lectures by date descending (newest first)
-      allLectures.sort(
-        (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0),
-      );
+      // 3. Process broadcast lectures without redundant per-batch requests
+      if (lecturesRes.status === "fulfilled") {
+        const rawLectures = Array.isArray(lecturesRes.value)
+          ? lecturesRes.value
+          : lecturesRes.value?.data || [];
 
-      setLectures(allLectures);
+        const allLectures = rawLectures
+          .filter((l) => (l.status || "").toLowerCase() === "broadcast")
+          .map((lecture) => {
+            const subject = subjectMap.get(lecture.subject_id);
+            const batchName = batchMap.get(lecture.batch_id);
+            return {
+              ...lecture,
+              subjectCode: subject?.code || subject?.name || `SUB-${lecture.subject_id}`,
+              subjectName: subject?.name || "Subject",
+              batchName: batchName || `Batch ${lecture.batch_id}`,
+            };
+          })
+          .sort(
+            (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0),
+          );
+
+        setLectures(allLectures);
+      } else {
+        setLectures([]);
+        if (subjectsRes.status === "rejected") {
+          setError(
+            lecturesRes.reason?.message ||
+              subjectsRes.reason?.message ||
+              "Failed to load dashboard data. Please try again.",
+          );
+        } else {
+          setError(
+            lecturesRes.reason?.message ||
+              "Failed to load lectures. Please try again.",
+          );
+        }
+      }
     } catch (err) {
-      console.error("Failed to load student dashboard data:", err);
-      setError(
-        err.message || "Failed to load dashboard data. Please try again.",
-      );
+      if (isMountedRef.current) {
+        console.error("Failed to load student dashboard data:", err);
+        setError(
+          err.message || "Failed to load dashboard data. Please try again.",
+        );
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -193,27 +221,55 @@ export default function StudentDashboard() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Logout"
-            aria-label="Logout"
-            style={{
-              width: 38,
-              height: 38,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-              border: "1px solid #e2e8f0",
-              borderRadius: 9,
-              background: "#ffffff",
-              color: "#64748b",
-              cursor: "pointer",
-            }}
-          >
-            <LogOut size={17} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button
+              type="button"
+              onClick={() => navigate("/student/subjects")}
+              title="Browse Enrolled Subjects"
+              style={{
+                height: 38,
+                padding: "0 14px",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexShrink: 0,
+                border: "1px solid #d0d7e2",
+                borderRadius: 9,
+                background: "#ffffff",
+                color: "#1d4ed8",
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: "pointer",
+                boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
+                transition: "all 0.15s ease",
+              }}
+            >
+              <BookOpen size={16} />
+              <span>Browse Subjects</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Logout"
+              aria-label="Logout"
+              style={{
+                width: 38,
+                height: 38,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                border: "1px solid #e2e8f0",
+                borderRadius: 9,
+                background: "#ffffff",
+                color: "#64748b",
+                cursor: "pointer",
+              }}
+            >
+              <LogOut size={17} />
+            </button>
+          </div>
         </div>
       </section>
 
@@ -231,6 +287,16 @@ export default function StudentDashboard() {
       >
         <div
           className="card"
+          role="button"
+          tabIndex={0}
+          onClick={() => navigate("/student/subjects")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              navigate("/student/subjects");
+            }
+          }}
+          title="Click to view enrolled subjects"
           style={{
             minHeight: 102,
             padding: "20px 20px 18px",
@@ -238,33 +304,42 @@ export default function StudentDashboard() {
             background: "#ffffff",
             border: "1px solid #e1e7ef",
             boxShadow: "0 8px 22px rgba(15, 39, 79, 0.07)",
+            cursor: "pointer",
+            transition: "transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease",
           }}
         >
-          <p
-            style={{
-              margin: 0,
-              color: "#566782",
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: "0.11em",
-              textTransform: "uppercase",
-            }}
-          >
-            Enrolled Subjects
-          </p>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <p
+              style={{
+                margin: 0,
+                color: "#566782",
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: "0.11em",
+                textTransform: "uppercase",
+              }}
+            >
+              Enrolled Subjects
+            </p>
+            <BookOpen size={15} color="#2563eb" />
+          </div>
 
-          <strong
-            style={{
-              display: "block",
-              marginTop: 9,
-              color: "#0f274f",
-              fontSize: 28,
-              lineHeight: 1,
-              fontWeight: 700,
-            }}
-          >
-            {loading ? "..." : subjects.length}
-          </strong>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginTop: 9 }}>
+            <strong
+              style={{
+                display: "block",
+                color: "#0f274f",
+                fontSize: 28,
+                lineHeight: 1,
+                fontWeight: 700,
+              }}
+            >
+              {loading ? "..." : subjects.length}
+            </strong>
+            <span style={{ fontSize: 12, color: "#2563eb", fontWeight: 600 }}>
+              View all &rarr;
+            </span>
+          </div>
         </div>
 
         <div
@@ -400,16 +475,45 @@ export default function StudentDashboard() {
           marginTop: 39,
         }}
       >
-        <h2
+        <div
           style={{
-            margin: 0,
-            color: "#0f274f",
-            fontSize: 18,
-            fontWeight: 700,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: 14,
           }}
         >
-          Available lectures
-        </h2>
+          <h2
+            style={{
+              margin: 0,
+              color: "#0f274f",
+              fontSize: 18,
+              fontWeight: 700,
+            }}
+          >
+            Available lectures
+          </h2>
+
+          <button
+            type="button"
+            onClick={() => navigate("/student/subjects")}
+            style={{
+              background: "none",
+              border: "none",
+              color: "#2563eb",
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: 0,
+            }}
+          >
+            <span>View by Subject</span>
+            <span aria-hidden="true">&rarr;</span>
+          </button>
+        </div>
 
         {loading ? (
           <div

@@ -1,9 +1,11 @@
+from sqlalchemy import func, distinct
 from sqlalchemy.orm import Session
 from typing import List, Tuple
 from app.models.subject import Subject
 from app.models.batch import Batch
 from app.models.enrollment import Enrollment
 from app.models.student import Student
+from app.models.lecture import Lecture
 
 
 def create_subject(db: Session, name: str, faculty_id: int) -> Subject:
@@ -12,15 +14,34 @@ def create_subject(db: Session, name: str, faculty_id: int) -> Subject:
     db.add(subject)
     db.commit()
     db.refresh(subject)
+    subject.lecture_count = 0
     return subject
 
 
 def get_subjects_for_user(db: Session, user_id: int, role: str) -> List[Subject]:
-    """Retrieve subjects accessible to the user based on role."""
+    """Retrieve subjects accessible to the user based on role, with accurate lecture counts."""
     if role == "faculty":
-        return db.query(Subject).filter(Subject.faculty_id == user_id).all()
+        subjects = db.query(Subject).filter(Subject.faculty_id == user_id).all()
+        if subjects:
+            subject_ids = [s.id for s in subjects]
+            lecture_counts = (
+                db.query(
+                    Lecture.subject_id,
+                    func.count(Lecture.id).label("total_lectures"),
+                )
+                .filter(
+                    Lecture.faculty_id == user_id,
+                    Lecture.subject_id.in_(subject_ids),
+                )
+                .group_by(Lecture.subject_id)
+                .all()
+            )
+            count_map = {row[0]: row[1] for row in lecture_counts}
+            for s in subjects:
+                s.lecture_count = count_map.get(s.id, 0)
+        return subjects
     elif role == "student":
-        return (
+        subjects = (
             db.query(Subject)
             .join(Batch, Subject.id == Batch.subject_id)
             .join(Enrollment, Batch.id == Enrollment.batch_id)
@@ -28,6 +49,26 @@ def get_subjects_for_user(db: Session, user_id: int, role: str) -> List[Subject]
             .distinct()
             .all()
         )
+        if subjects:
+            subject_ids = [s.id for s in subjects]
+            lecture_counts = (
+                db.query(
+                    Lecture.subject_id,
+                    func.count(distinct(Lecture.id)).label("total_lectures"),
+                )
+                .join(Enrollment, Lecture.batch_id == Enrollment.batch_id)
+                .filter(
+                    Enrollment.student_id == user_id,
+                    Lecture.subject_id.in_(subject_ids),
+                    func.lower(Lecture.status) == "broadcast",
+                )
+                .group_by(Lecture.subject_id)
+                .all()
+            )
+            count_map = {row[0]: row[1] for row in lecture_counts}
+            for s in subjects:
+                s.lecture_count = count_map.get(s.id, 0)
+        return subjects
     return []
 
 
