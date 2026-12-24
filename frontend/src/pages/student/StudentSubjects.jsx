@@ -4,9 +4,9 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle,
+  Network,
   RefreshCw,
   Search,
-  TrendingUp,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -42,6 +42,13 @@ export default function StudentSubjects() {
     fetchSubjects();
   }, []);
 
+  const totalBroadcastLectures = useMemo(() => {
+    return subjects.reduce(
+      (sum, s) => sum + (typeof s.lecture_count === "number" ? s.lecture_count : 0),
+      0,
+    );
+  }, [subjects]);
+
   const filteredSubjects = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
 
@@ -69,7 +76,7 @@ export default function StudentSubjects() {
           <h1>Your Subjects</h1>
 
           <p className="muted">
-            Browse your enrolled subjects and view available lectures.
+            Browse your enrolled subjects and view available lectures and knowledge graphs.
           </p>
         </div>
 
@@ -134,19 +141,19 @@ export default function StudentSubjects() {
           </div>
 
           <div>
-            <span>Completed Lectures</span>
-            <strong>0</strong>
+            <span>Broadcast Lectures</span>
+            <strong>{loading ? "..." : totalBroadcastLectures}</strong>
           </div>
         </div>
 
         <div className="card student-subject-summary-card">
           <div className="student-summary-icon">
-            <TrendingUp size={20} />
+            <Network size={20} />
           </div>
 
           <div>
-            <span>Average Progress</span>
-            <strong>0%</strong>
+            <span>Knowledge Graphs</span>
+            <strong>{loading ? "..." : subjects.length}</strong>
           </div>
         </div>
       </section>
@@ -163,7 +170,7 @@ export default function StudentSubjects() {
             <h2>Available Subjects</h2>
 
             <p className="muted">
-              Select a subject to view its lectures and learning materials.
+              Select a subject to view its broadcast lectures and knowledge graph.
             </p>
           </div>
         </div>
@@ -222,7 +229,6 @@ export default function StudentSubjects() {
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-
                     navigate(`/student/subjects/${subject.id}`);
                   }
                 }}
@@ -243,16 +249,71 @@ export default function StudentSubjects() {
                   {subject.code && (
                     <p className="student-subject-code">{subject.code}</p>
                   )}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      marginTop: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "3px 8px",
+                        borderRadius: 6,
+                        background: "#f1f5f9",
+                        color: "#334155",
+                        fontSize: 12,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <BookOpen size={13} color="#2563eb" />
+                      {subject.lecture_count ?? 0} {subject.lecture_count === 1 ? "lecture" : "lectures"}
+                    </span>
+
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "3px 8px",
+                        borderRadius: 6,
+                        background: "#eff6ff",
+                        color: "#1d4ed8",
+                        fontSize: 12,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Network size={13} color="#2563eb" />
+                      Knowledge Graph
+                    </span>
+                  </div>
                 </div>
 
                 <div
                   className="student-subject-card-footer"
-                  style={{ marginTop: "auto", paddingTop: "1rem" }}
+                  style={{
+                    marginTop: "auto",
+                    paddingTop: "1rem",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                  }}
                 >
-                  <span>View Lectures</span>
+                  <span style={{ fontSize: 13, color: "#64748b" }}>
+                    Explore materials
+                  </span>
 
-                  <span className="student-subject-view">
-                    View
+                  <span
+                    className="student-subject-view"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  >
+                    View Subject &amp; Graph
                     <ArrowRight size={15} />
                   </span>
                 </div>

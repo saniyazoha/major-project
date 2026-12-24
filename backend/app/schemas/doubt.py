@@ -24,5 +24,7 @@ class DoubtResponse(BaseModel):
     created_at: datetime
     student_name: Optional[str] = None
     student_rollno: Optional[str] = None
+    lecture_title: Optional[str] = None
+    subject_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -1,0 +1,7 @@
+When storing data in columns, we use SQL, meaning Structured Query Language. Using these queries, we can perform data manipulations. Examples for this include MySQL, Oracle, and SQL Server.
+
+Next one is NoSQL DBMS. NoSQL means it is not in a table format, and it is a bit flexible. That means it is either semi-structured or unstructured. Examples for this include Redis and MongoDB.
+
+Next one is Object-Oriented DBMS. If you know Java, you will know what the importance of an object is in Java. Very, very similar to that, data here is identified as objects, meaning it is stored as objects with attributes and methods. Where is this used? When there is very complex logic and a very complex database, it is stored as objects like this. Examples for this include ObjectStore and Versant.
+
+Next one is Graph DBMS. In Graph DBMS, data is stored as nodes and relationships. What is this ideal for? For analyzing relationships and networks. Now, to see how one piece of data is related to another piece of data, it is very, very ideal. A very, very popular example for this is Neo4j.

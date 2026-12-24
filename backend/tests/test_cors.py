@@ -24,6 +24,29 @@ def test_cors_origins_parsing_multiple():
         os.environ.pop("CORS_ORIGINS", None)
 
 
+def test_cors_netlify_origin_with_trailing_slash():
+    """Verify deployed Netlify origin is supported and trailing slashes are safely stripped."""
+    os.environ["CORS_ORIGINS"] = "https://lect-ai-pilot.netlify.app/, http://localhost:5173"
+    try:
+        settings = Settings()
+        assert "https://lect-ai-pilot.netlify.app" in settings.cors_origins_list
+        assert "https://lect-ai-pilot.netlify.app/" not in settings.cors_origins_list
+        assert "http://localhost:5173" in settings.cors_origins_list
+    finally:
+        os.environ.pop("CORS_ORIGINS", None)
+
+
+def test_cors_rejects_insecure_wildcard():
+    """Verify insecure wildcard origins are rejected during configuration parsing."""
+    os.environ["CORS_ORIGINS"] = "*, http://localhost:5173"
+    try:
+        settings = Settings()
+        assert "*" not in settings.cors_origins_list
+        assert "http://localhost:5173" in settings.cors_origins_list
+    finally:
+        os.environ.pop("CORS_ORIGINS", None)
+
+
 def test_cors_allowed_origin_header_5173(client: TestClient):
     """Verify configured frontend origin http://localhost:5173 is accepted."""
     response = client.get("/health", headers={"Origin": "http://localhost:5173"})

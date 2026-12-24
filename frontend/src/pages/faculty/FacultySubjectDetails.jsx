@@ -14,9 +14,10 @@ import {
   UserPlus,
   Search,
   UserCheck,
+  MessageCircleQuestion,
 } from "lucide-react";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { apiClient } from "../../api/client";
 import KnowledgeGraphView from "../../components/knowledge_graph/KnowledgeGraphView";
@@ -36,6 +37,13 @@ export default function FacultySubjectDetails() {
   const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
   const [batchFormError, setBatchFormError] = useState(null);
   const [batchSuccessMsg, setBatchSuccessMsg] = useState(null);
+  const [batchPageSuccessMsg, setBatchPageSuccessMsg] = useState(null);
+
+  // Roster Loading & Error State (Decoupled from main page loading)
+  const [isRosterLoading, setIsRosterLoading] = useState(false);
+  const [rosterErrorMap, setRosterErrorMap] = useState({});
+  const rosterSubjectIdRef = useRef(subjectId);
+  const isMountedRef = useRef(true);
 
   // Enrollment Modal State
   const [enrollModalBatch, setEnrollModalBatch] = useState(null);
@@ -50,23 +58,46 @@ export default function FacultySubjectDetails() {
   // Enrolled students map: { [batchId]: studentArray }
   const [batchStudentsMap, setBatchStudentsMap] = useState({});
 
-  const fetchStudentsForBatches = async (batchesList) => {
-    if (!Array.isArray(batchesList) || batchesList.length === 0) return;
+  const fetchStudentsForBatches = async (batchesList, targetSubjectId) => {
+    if (!Array.isArray(batchesList) || batchesList.length === 0) {
+      setBatchStudentsMap({});
+      setIsRosterLoading(false);
+      return;
+    }
+
     try {
+      setIsRosterLoading(true);
       const studentPromises = batchesList.map((batch) =>
         apiClient
           .get(`/batches/${batch.id}/students`)
-          .then((res) => ({ batchId: batch.id, students: Array.isArray(res) ? res : [] }))
-          .catch(() => ({ batchId: batch.id, students: [] }))
+          .then((res) => ({ batchId: batch.id, students: Array.isArray(res) ? res : [], error: false }))
+          .catch(() => ({ batchId: batch.id, students: null, error: true }))
       );
+
       const results = await Promise.all(studentPromises);
+
+      if (!isMountedRef.current || rosterSubjectIdRef.current !== targetSubjectId) {
+        return;
+      }
+
       const map = {};
-      results.forEach(({ batchId, students }) => {
-        map[batchId] = students;
+      const errMap = {};
+      results.forEach(({ batchId, students, error }) => {
+        if (error) {
+          errMap[batchId] = true;
+        } else {
+          map[batchId] = students;
+        }
       });
-      setBatchStudentsMap(map);
+
+      setBatchStudentsMap((prev) => ({ ...prev, ...map }));
+      setRosterErrorMap((prev) => ({ ...prev, ...errMap }));
     } catch (err) {
       console.error("Failed to fetch batch students:", err);
+    } finally {
+      if (isMountedRef.current && rosterSubjectIdRef.current === targetSubjectId) {
+        setIsRosterLoading(false);
+      }
     }
   };
 
@@ -75,7 +106,7 @@ export default function FacultySubjectDetails() {
       const fetched = await apiClient.get(`/subjects/${subjectId}/batches`);
       if (Array.isArray(fetched)) {
         setRealBatches(fetched);
-        await fetchStudentsForBatches(fetched);
+        fetchStudentsForBatches(fetched, subjectId);
       }
     } catch (err) {
       console.error("Failed to fetch batches:", err);
@@ -83,18 +114,25 @@ export default function FacultySubjectDetails() {
   };
 
   useEffect(() => {
-    let isMounted = true;
+    isMountedRef.current = true;
+    rosterSubjectIdRef.current = subjectId;
+
+    // Reset roster states for current subject view
+    setBatchStudentsMap({});
+    setRosterErrorMap({});
+    setIsRosterLoading(true);
 
     async function loadData() {
       try {
         setIsLoading(true);
+        // Only fetch lectures for this specific subject, avoiding unrelated lecture over-fetching
         const [fetchedSubjects, fetchedLectures, fetchedBatches] = await Promise.all([
           apiClient.get("/subjects").catch(() => []),
-          apiClient.get("/lectures").catch(() => []),
+          apiClient.get(`/lectures?subject_id=${subjectId}`).catch(() => []),
           apiClient.get(`/subjects/${subjectId}/batches`).catch(() => []),
         ]);
 
-        if (isMounted) {
+        if (isMountedRef.current && rosterSubjectIdRef.current === subjectId) {
           if (Array.isArray(fetchedSubjects)) {
             const found = fetchedSubjects.find(
               (item) => String(item.id) === String(subjectId)
@@ -105,21 +143,19 @@ export default function FacultySubjectDetails() {
           }
 
           if (Array.isArray(fetchedLectures)) {
-            const filtered = fetchedLectures.filter(
-              (item) => String(item.subject_id) === String(subjectId)
-            );
-            setRealLectures(filtered);
+            setRealLectures(fetchedLectures);
           }
 
           if (Array.isArray(fetchedBatches)) {
             setRealBatches(fetchedBatches);
-            await fetchStudentsForBatches(fetchedBatches);
+            // Decouple student roster loading: run concurrently in background without blocking main page rendering
+            fetchStudentsForBatches(fetchedBatches, subjectId);
           }
         }
       } catch (err) {
         // Ignore fetch errors
       } finally {
-        if (isMounted) {
+        if (isMountedRef.current && rosterSubjectIdRef.current === subjectId) {
           setIsLoading(false);
         }
       }
@@ -128,7 +164,7 @@ export default function FacultySubjectDetails() {
     loadData();
 
     return () => {
-      isMounted = false;
+      isMountedRef.current = false;
     };
   }, [subjectId]);
 
@@ -180,6 +216,8 @@ export default function FacultySubjectDetails() {
         ? `${(l.file_size / (1024 * 1024)).toFixed(1)} MB`
         : "45 mins",
       lecturer: "Faculty",
+      doubtCount: l.doubt_count ?? 0,
+      pendingDoubtCount: l.pending_doubt_count ?? 0,
     }));
   }, [realLectures]);
 
@@ -224,17 +262,14 @@ export default function FacultySubjectDetails() {
         batchname: trimmedBatchName,
       });
 
-      setBatchSuccessMsg(
+      setBatchPageSuccessMsg(
         `Batch "${res?.batchname || trimmedBatchName}" created successfully!`
       );
       setNewBatchName("");
+      setIsBatchModalOpen(false);
+      setBatchSuccessMsg(null);
 
       await fetchBatches();
-
-      setTimeout(() => {
-        setIsBatchModalOpen(false);
-        setBatchSuccessMsg(null);
-      }, 1000);
     } catch (err) {
       console.error("Failed to create batch:", err);
       setBatchFormError(err?.message || "Failed to create batch. Please try again.");
@@ -451,6 +486,45 @@ export default function FacultySubjectDetails() {
           {subject.name}
         </h1>
 
+        {batchPageSuccessMsg && (
+          <div
+            style={{
+              width: "100%",
+              marginTop: 10,
+              marginBottom: 14,
+              padding: "10px 14px",
+              borderRadius: 8,
+              background: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              color: "#166534",
+              fontSize: 13,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+              <span>{batchPageSuccessMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBatchPageSuccessMsg(null)}
+              style={{
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                color: "#166534",
+                padding: 0,
+                display: "inline-flex",
+              }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {subject.code && (
           <p
             style={{
@@ -635,67 +709,136 @@ export default function FacultySubjectDetails() {
         <section
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-            gap: 14,
+            gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
+            gap: 16,
             marginTop: 18,
           }}
         >
           {realBatches.map((batch) => {
-            const enrolledCount = batchStudentsMap[batch.id]?.length || 0;
+            const students = batchStudentsMap[batch.id];
+            const isPending = students === undefined && !rosterErrorMap[batch.id];
+            const isFailed = Boolean(rosterErrorMap[batch.id]);
+
+            let studentCountText;
+            if (isPending) {
+              studentCountText = "...";
+            } else if (isFailed) {
+              studentCountText = "—";
+            } else {
+              const count = students?.length ?? 0;
+              studentCountText = `${count} ${count === 1 ? "student" : "students"}`;
+            }
+
             return (
               <div
                 key={batch.id}
                 className="card"
                 style={{
-                  padding: 18,
+                  padding: 20,
                   background: "var(--card-bg)",
                   border: "1px solid var(--border-color)",
-                  borderRadius: 12,
+                  borderRadius: 14,
                   display: "flex",
+                  flexDirection: "column",
                   justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 14,
+                  gap: 16,
+                  boxSizing: "border-box",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: 1 }}>
-                  <div className="upload-icon" style={{ flexShrink: 0 }}>
-                    <Users size={20} />
-                  </div>
-                  <div style={{ minWidth: 0 }}>
-                    <h4 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
-                      {batch.batchname}
-                    </h4>
-                    <p
-                      className="muted"
-                      style={{ margin: "4px 0 0", fontSize: 12 }}
+                {/* Top Section: Icon, Batch ID Badge, Batch Name, and Student Count */}
+                <div>
+                  {/* Top row: Users Icon & Batch ID badge */}
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: 14,
+                    }}
+                  >
+                    <div className="upload-icon" style={{ flexShrink: 0 }}>
+                      <Users size={19} />
+                    </div>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        padding: "3px 9px",
+                        borderRadius: 6,
+                        background: "#f1f5f9",
+                        color: "#475569",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        letterSpacing: "0.02em",
+                      }}
                     >
-                      Batch ID: {batch.id} • {enrolledCount} {enrolledCount === 1 ? "student" : "students"}
-                    </p>
+                      ID: {batch.id}
+                    </span>
                   </div>
+
+                  {/* Main section: Prominently displayed batch name */}
+                  <h4
+                    style={{
+                      margin: 0,
+                      fontSize: 16,
+                      fontWeight: 700,
+                      color: "#0f274f",
+                      lineHeight: 1.35,
+                      wordBreak: "break-word",
+                      overflowWrap: "break-word",
+                    }}
+                  >
+                    {batch.batchname}
+                  </h4>
+
+                  {/* Secondary section: Student count */}
+                  <p
+                    className="muted"
+                    style={{
+                      margin: "8px 0 0",
+                      fontSize: 13,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      color: "#64748b",
+                    }}
+                  >
+                    <span>{studentCountText}</span>
+                  </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => openEnrollModal(batch)}
+                {/* Bottom footer: Full-width Enroll Student button separated by a subtle divider */}
+                <div
                   style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "7px 12px",
-                    borderRadius: 8,
-                    background: "#eef2ff",
-                    color: "#2f76d2",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    border: "1px solid #c7d2fe",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
+                    paddingTop: 12,
+                    borderTop: "1px solid var(--border-color, #edf2f7)",
                   }}
                 >
-                  <UserPlus size={14} />
-                  Enroll Student
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => openEnrollModal(batch)}
+                    style={{
+                      width: "100%",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 7,
+                      padding: "8px 14px",
+                      borderRadius: 8,
+                      background: "#eef2ff",
+                      color: "#2f76d2",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      border: "1px solid #c7d2fe",
+                      cursor: "pointer",
+                      boxSizing: "border-box",
+                      transition: "background 0.15s ease",
+                    }}
+                  >
+                    <UserPlus size={15} />
+                    Enroll Student
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -903,6 +1046,26 @@ export default function FacultySubjectDetails() {
                           <Clock size={13} />
 
                           {lecture.duration}
+                        </span>
+                      )}
+
+                      {lecture.doubtCount !== undefined && lecture.doubtCount !== null && (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            padding: "2px 8px",
+                            borderRadius: 6,
+                            background: lecture.pendingDoubtCount > 0 ? "#fef3c7" : "#f1f5f9",
+                            color: lecture.pendingDoubtCount > 0 ? "#92400e" : "#475569",
+                          }}
+                        >
+                          <MessageCircleQuestion size={13} />
+                          {lecture.doubtCount} {lecture.doubtCount === 1 ? "doubt" : "doubts"}
+                          {lecture.pendingDoubtCount > 0 && ` · ${lecture.pendingDoubtCount} pending`}
                         </span>
                       )}
                     </div>

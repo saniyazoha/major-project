@@ -112,7 +112,7 @@ export default function StudentNotes({ initialTab = "notes" }) {
     );
   }
 
-  const hasNotes = note && (note.markdown_content || note.summary_text);
+  const hasNotes = note && Boolean(note.markdown_content?.trim());
   const hasGlossary = glossaryItems.length > 0;
 
   return (
@@ -187,41 +187,6 @@ export default function StudentNotes({ initialTab = "notes" }) {
           </div>
         ) : (
           <>
-            {note?.summary_text && (
-              <section
-                className="card"
-                style={{
-                  marginTop: 18,
-                  padding: "28px 30px",
-                  borderRadius: 15,
-                }}
-              >
-                <p
-                  style={{
-                    margin: 0,
-                    color: "#52647d",
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.11em",
-                  }}
-                >
-                  Summary
-                </p>
-
-                <p
-                  style={{
-                    margin: "14px 0 0",
-                    color: "#627188",
-                    fontSize: 15,
-                    lineHeight: 1.8,
-                  }}
-                >
-                  {note.summary_text}
-                </p>
-              </section>
-            )}
-
             {note?.markdown_content && (
               <section
                 className="card"

@@ -20,10 +20,14 @@ class Note(Base):
         index=True,
     )
     markdown_content: Mapped[str] = mapped_column(Text, nullable=False)
-    summary_text: Mapped[str] = mapped_column(Text, nullable=False)
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
     lecture: Mapped["Lecture"] = relationship("Lecture", back_populates="note")
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("summary_text", "")
+        super().__init__(**kwargs)

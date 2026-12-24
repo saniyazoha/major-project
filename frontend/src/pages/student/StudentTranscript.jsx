@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 
 import { apiClient } from "../../api/client";
 
@@ -13,28 +13,63 @@ export default function StudentTranscript() {
   const [error, setError] = useState(null);
   const [errorStatus, setErrorStatus] = useState(null);
 
-  const fetchTranscript = async () => {
+  const requestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const fetchTranscript = useCallback(async () => {
+    if (!lectureId) return;
+    const currentRequestId = ++requestIdRef.current;
+    const currentLectureId = lectureId;
+
     try {
       setLoading(true);
       setError(null);
       setErrorStatus(null);
-      const data = await apiClient.get(`/lectures/${lectureId}/transcript`);
+      const data = await apiClient.get(`/lectures/${currentLectureId}/transcript`);
+
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== requestIdRef.current ||
+        String(currentLectureId) !== String(lectureId)
+      ) {
+        return;
+      }
+
       setTranscriptData(data);
     } catch (err) {
+      if (
+        !isMountedRef.current ||
+        currentRequestId !== requestIdRef.current ||
+        String(currentLectureId) !== String(lectureId)
+      ) {
+        return;
+      }
+
       console.error("Failed to load student transcript:", err);
       setErrorStatus(err?.status || 500);
       setError(err?.message || "Failed to load transcript.");
       setTranscriptData(null);
     } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (lectureId) {
-      fetchTranscript();
+      if (
+        isMountedRef.current &&
+        currentRequestId === requestIdRef.current &&
+        String(currentLectureId) === String(lectureId)
+      ) {
+        setLoading(false);
+      }
     }
   }, [lectureId]);
+
+  useEffect(() => {
+    fetchTranscript();
+  }, [fetchTranscript]);
 
   const formatTime = (seconds) => {
     if (typeof seconds !== "number" || isNaN(seconds)) return "";
@@ -42,104 +77,6 @@ export default function StudentTranscript() {
     const secs = Math.floor(seconds % 60);
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
-
-  if (loading) {
-    return (
-      <div className="page student-page">
-        <div className="card student-resource-empty" style={{ marginTop: 20 }}>
-          <RefreshCw size={32} className="animate-spin" />
-          <p>Loading transcript...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (errorStatus === 403 || errorStatus === 404) {
-    return (
-      <div className="page student-page">
-        <button
-          type="button"
-          className="back-button"
-          onClick={() => navigate("/student/dashboard")}
-          style={{ marginBottom: 15 }}
-        >
-          <ArrowLeft size={15} /> Back to dashboard
-        </button>
-        <div className="card student-resource-empty">
-          <h3>Transcript unavailable</h3>
-          <p>The transcript for this lecture is unavailable or has not been broadcast.</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="page student-page">
-        <button
-          type="button"
-          className="back-button"
-          onClick={() => navigate("/student/dashboard")}
-          style={{ marginBottom: 15 }}
-        >
-          <ArrowLeft size={15} /> Back to dashboard
-        </button>
-        <div className="card student-resource-empty">
-          <h3>Failed to load transcript</h3>
-          <p>{error}</p>
-          <button
-            type="button"
-            className="secondary-action-button"
-            onClick={fetchTranscript}
-            style={{ marginTop: 12 }}
-          >
-            <RefreshCw size={15} /> Retry
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (transcriptData?.status === "processing") {
-    return (
-      <div className="page student-page" style={{ maxWidth: "1200px", margin: "0 auto" }}>
-        <section>
-          <div style={tabContainerStyle}>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}`)}>Notes</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/flashcards`)}>Flashcards</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/quiz`)}>Quiz</button>
-            <button type="button" style={activeTabStyle}>Transcript</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/qa`)}>Ask</button>
-          </div>
-        </section>
-        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
-          <RefreshCw size={32} className="animate-spin" />
-          <h3>Transcription in progress</h3>
-          <p>The transcript for this lecture is currently being processed.</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (transcriptData?.status === "failed") {
-    return (
-      <div className="page student-page" style={{ maxWidth: "1200px", margin: "0 auto" }}>
-        <section>
-          <div style={tabContainerStyle}>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}`)}>Notes</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/flashcards`)}>Flashcards</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/quiz`)}>Quiz</button>
-            <button type="button" style={activeTabStyle}>Transcript</button>
-            <button type="button" style={tabStyle} onClick={() => navigate(`/student/lectures/${lectureId}/qa`)}>Ask</button>
-          </div>
-        </section>
-        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
-          <h3>Transcription failed</h3>
-          <p>{transcriptData.error_message || "Transcript generation encountered an error."}</p>
-        </div>
-      </div>
-    );
-  }
 
   const textToDisplay =
     transcriptData?.corrected_text?.trim() || transcriptData?.raw_text?.trim() || "";
@@ -168,6 +105,9 @@ export default function StudentTranscript() {
         margin: "0 auto",
       }}
     >
+      {/* =====================================================
+          NAVIGATION TABS (ALWAYS PRESERVED ACROSS ALL STATES)
+      ===================================================== */}
       <section>
         <div style={tabContainerStyle}>
           <button
@@ -220,7 +160,44 @@ export default function StudentTranscript() {
         </div>
       </section>
 
-      {!hasContent ? (
+      {/* =====================================================
+          TRANSCRIPT BODY STATES
+      ===================================================== */}
+      {loading ? (
+        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
+          <RefreshCw size={32} className="animate-spin" />
+          <p>Loading transcript...</p>
+        </div>
+      ) : errorStatus === 403 || errorStatus === 404 ? (
+        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
+          <h3>Transcript unavailable</h3>
+          <p>No published transcript is currently available for this lecture.</p>
+        </div>
+      ) : error ? (
+        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
+          <h3>Failed to load transcript</h3>
+          <p>{error}</p>
+          <button
+            type="button"
+            className="secondary-action-button"
+            onClick={fetchTranscript}
+            style={{ marginTop: 12 }}
+          >
+            <RefreshCw size={15} /> Retry
+          </button>
+        </div>
+      ) : transcriptData?.status === "processing" ? (
+        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
+          <RefreshCw size={32} className="animate-spin" />
+          <h3>Transcription in progress</h3>
+          <p>The transcript for this lecture is currently being processed.</p>
+        </div>
+      ) : transcriptData?.status === "failed" ? (
+        <div className="card student-resource-empty" style={{ marginTop: 18 }}>
+          <h3>Transcription failed</h3>
+          <p>{transcriptData.error_message || "Transcript generation encountered an error."}</p>
+        </div>
+      ) : !hasContent ? (
         <div className="card student-resource-empty" style={{ marginTop: 18 }}>
           <h3>Transcript unavailable</h3>
           <p>No published transcript is currently available for this lecture.</p>

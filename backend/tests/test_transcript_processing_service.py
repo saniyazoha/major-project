@@ -11,6 +11,8 @@ from app.models.subject import Subject
 from app.models.batch import Batch
 from app.models.lecture import Lecture
 from app.models.transcript import Transcript
+from app.models.subject_glossary import SubjectGlossary
+from app.services.transcript_processing_service import build_glossary_prompt, MAX_GLOSSARY_PROMPT_CHARS, GLOSSARY_PROMPT_PREFIX
 from app.core import security
 from app.services import (
     transcript_processing_service,
@@ -470,3 +472,186 @@ def test_update_corrected_transcript_success_and_invariants(orchestration_db_ses
     assert updated_t.segment_timestamps_json == sample_timestamps
     assert updated_t.status == "completed"
     assert lec.status == "uploaded"
+
+
+# =====================================================================
+# Tests for Subject Glossary Prompt Bounding (Issue 1)
+# =====================================================================
+
+def test_build_glossary_prompt_empty_and_whitespace():
+    assert build_glossary_prompt([]) is None
+    assert build_glossary_prompt(["", "   "]) is None
+    assert build_glossary_prompt(None) is None
+
+
+def test_build_glossary_prompt_single_and_multiple_terms():
+    res = build_glossary_prompt(["kernel"])
+    assert res == "Glossary terms: kernel"
+
+    res = build_glossary_prompt(["kernel", "deadlock", "semaphore"])
+    assert res == "Glossary terms: kernel, deadlock, semaphore"
+
+
+def test_build_glossary_prompt_exact_boundary():
+    # prefix is "Glossary terms: " (16 chars)
+    # Target max_chars = 40. Budget = 24.
+    # Term 1: "1234567890" (10 chars). Cost: 10. Remaining: 14.
+    # Term 2: "123456789012" (12 chars). Cost: 2 + 12 = 14. Total = 24. Length = 16 + 24 = 40.
+    # Term 3: "extra" (5 chars). Does not fit.
+    t1 = "1234567890"
+    t2 = "123456789012"
+    t3 = "extra"
+    prompt = build_glossary_prompt([t1, t2, t3], max_chars=40)
+    assert prompt == "Glossary terms: 1234567890, 123456789012"
+    assert len(prompt) == 40
+
+
+def test_build_glossary_prompt_large_list_bounded_under_800():
+    # 100 terms totaling > 2000 chars
+    terms = [f"operating_system_concept_{i}" for i in range(100)]
+    prompt = build_glossary_prompt(terms, max_chars=MAX_GLOSSARY_PROMPT_CHARS)
+
+    assert prompt is not None
+    assert len(prompt) <= 800
+    assert prompt.startswith(GLOSSARY_PROMPT_PREFIX)
+
+    # Extract included terms and verify complete terms and ordering
+    raw_terms_part = prompt[len(GLOSSARY_PROMPT_PREFIX):]
+    included_terms = raw_terms_part.split(", ")
+
+    # Every included term must be a complete term in original order
+    for idx, term in enumerate(included_terms):
+        assert term == terms[idx]
+
+    # Verify that the NEXT term could not fit
+    next_term_idx = len(included_terms)
+    if next_term_idx < len(terms):
+        next_term = terms[next_term_idx]
+        assert len(prompt) + 2 + len(next_term) > 800
+
+
+def test_transcription_orchestration_passes_bounded_glossary_prompt(orchestration_db_session, monkeypatch):
+    session = orchestration_db_session["session"]
+    sub = orchestration_db_session["subject"]
+    lec = orchestration_db_session["lecture"]
+
+    # Seed 70 glossary terms for this subject (similar to Subject 2 which had 66 terms totaling 1151 chars)
+    for i in range(70):
+        sg = SubjectGlossary(
+            subject_id=sub.id,
+            term=f"OSConcept_{i:03d}_definition",
+            normalized_term=f"osconcept_{i:03d}_definition",
+            definition=f"Sample definition for concept {i}",
+        )
+        session.add(sg)
+    session.commit()
+
+    total_terms_raw = session.query(SubjectGlossary).filter(SubjectGlossary.subject_id == sub.id).count()
+    assert total_terms_raw == 70
+
+    monkeypatch.setattr(storage_service, "download_lecture_file", lambda path: b"audio_bytes")
+    monkeypatch.setattr(
+        audio_chunking_service,
+        "chunk_audio_bytes",
+        lambda file_bytes, filename: [{
+            "chunk_index": 0, "start_time": 0.0, "end_time": 100.0, "file_bytes": b"c0", "filename": "chunk_0.mp3"
+        }]
+    )
+
+    captured_prompt = []
+
+    def mock_translate_capture(audio_file, filename, prompt=None):
+        captured_prompt.append(prompt)
+        return {
+            "text": "Transcribed text with bounded prompt.",
+            "segments": [{"id": 0, "start": 0.0, "end": 10.0, "text": "Transcribed text with bounded prompt."}]
+        }
+
+    monkeypatch.setattr(transcription_service, "translate_audio_to_english", mock_translate_capture)
+
+    transcript = transcript_processing_service.process_lecture_transcription(session, lec.id, backoff_seconds=0.0)
+
+    assert transcript.status == "completed"
+    assert len(captured_prompt) == 1
+    prompt_used = captured_prompt[0]
+    assert prompt_used is not None
+    assert prompt_used.startswith("Glossary terms: ")
+    assert len(prompt_used) <= 800
+    assert len(prompt_used) <= MAX_GLOSSARY_PROMPT_CHARS
+
+
+def test_transcription_orchestration_with_no_glossary_terms(orchestration_db_session, monkeypatch):
+    session = orchestration_db_session["session"]
+    lec = orchestration_db_session["lecture"]
+
+    # Subject has no glossary terms
+    monkeypatch.setattr(storage_service, "download_lecture_file", lambda path: b"audio_bytes")
+    monkeypatch.setattr(
+        audio_chunking_service,
+        "chunk_audio_bytes",
+        lambda file_bytes, filename: [{
+            "chunk_index": 0, "start_time": 0.0, "end_time": 100.0, "file_bytes": b"c0", "filename": "chunk_0.mp3"
+        }]
+    )
+
+    captured_prompt = []
+
+    def mock_translate_capture(audio_file, filename, prompt=None):
+        captured_prompt.append(prompt)
+        return {
+            "text": "Transcribed text without prompt.",
+            "segments": [{"id": 0, "start": 0.0, "end": 10.0, "text": "Transcribed text without prompt."}]
+        }
+
+    monkeypatch.setattr(transcription_service, "translate_audio_to_english", mock_translate_capture)
+
+    transcript = transcript_processing_service.process_lecture_transcription(session, lec.id, backoff_seconds=0.0)
+
+    assert transcript.status == "completed"
+    assert len(captured_prompt) == 1
+    assert captured_prompt[0] is None
+
+
+def test_build_glossary_prompt_prioritizes_acronyms_and_multiword_concepts():
+    """Verify that distinctive technical acronyms and multi-word concepts are prioritized over generic single words."""
+    terms = [
+        "input",
+        "output",
+        "server",
+        "storage",
+        "CPU",
+        "RAM",
+        "Virtual Memory",
+        "Deadlock Prevention",
+        "PaaS",
+    ]
+
+    # With a tight budget of 70 characters:
+    # Prefix is "Glossary terms: " (16 chars)
+    # Budget remaining = 54 chars
+    prompt = build_glossary_prompt(terms, max_chars=70)
+
+    assert prompt is not None
+    assert len(prompt) <= 70
+    assert prompt.startswith(GLOSSARY_PROMPT_PREFIX)
+
+    # Acronyms (CPU, RAM, PaaS) and multi-word terms (Virtual Memory, Deadlock Prevention)
+    # must be prioritized into the prompt, while generic terms (input, output, server, storage) are excluded.
+    assert "CPU" in prompt
+    assert "RAM" in prompt
+    assert "PaaS" in prompt
+    assert "Virtual Memory" in prompt
+    assert "input" not in prompt
+    assert "output" not in prompt
+
+
+def test_build_glossary_prompt_deterministic_tie_breaking():
+    """Verify that terms with equal priority score preserve their original input order."""
+    # All these terms have equal multi-word priority score
+    terms = [
+        "First Concept In Order",
+        "Second Concept In Order",
+        "Third Concept In Order",
+    ]
+    prompt = build_glossary_prompt(terms, max_chars=800)
+    assert prompt == "Glossary terms: First Concept In Order, Second Concept In Order, Third Concept In Order"

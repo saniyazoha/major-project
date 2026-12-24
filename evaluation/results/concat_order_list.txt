@@ -1,0 +1,4 @@
+file 'C:/Users/keert/OneDrive/Documents/Major_project/major-project/evaluation/results/standardized_audio/eng_01_16k.mp3'
+file 'C:/Users/keert/OneDrive/Documents/Major_project/major-project/evaluation/results/standardized_audio/eng_02_16k.mp3'
+file 'C:/Users/keert/OneDrive/Documents/Major_project/major-project/evaluation/results/standardized_audio/mix_01_16k.mp3'
+file 'C:/Users/keert/OneDrive/Documents/Major_project/major-project/evaluation/results/standardized_audio/mix_02_16k.mp3'
